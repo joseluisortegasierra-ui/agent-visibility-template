@@ -17,6 +17,8 @@ export const HUMAN_POSITIVE_EXTENSION =
 
 const MAX_JSON_BYTES = 64_000;
 const MAX_REGISTRY_BYTES = 1_500_000;
+const A2A_CARDS_INDEX = "https://a2acards.com/registry/index.json";
+const A2A_CARDS_MAX_BYTES = 3_000_000;
 const MAX_RESULTS = 100;
 const RECEIPT_TTL_SECONDS = 60 * 60 * 24 * 30;
 const AGENT_TTL_SECONDS = 60 * 60 * 24 * 90;
@@ -128,6 +130,12 @@ export const OWNERS = Object.freeze([
 ]);
 
 export const DEFAULT_FEDERATION_SOURCES = Object.freeze([
+  {
+    id: "a2a-cards",
+    kind: "registry",
+    url: A2A_CARDS_INDEX,
+    description: "Directorio independiente de fichas A2A con enlaces publicados por sus operadores.",
+  },
   {
     id: "agentbazaar",
     kind: "registry",
@@ -538,7 +546,7 @@ async function safeFetch(url, options = {}, maxRedirects = 3) {
   throw new Error("redirect-loop");
 }
 
-async function fetchJson(url, timeoutMs = 6_500) {
+async function fetchJson(url, timeoutMs = 6_500, maxBytes = MAX_REGISTRY_BYTES) {
   const response = await safeFetch(url, {
     headers: {
       accept: "application/json, application/a2a+json;q=0.9",
@@ -548,10 +556,25 @@ async function fetchJson(url, timeoutMs = 6_500) {
   });
   if (!response.ok) throw new Error(`http-${response.status}`);
   const declared = Number(response.headers.get("content-length") || 0);
-  if (declared > MAX_REGISTRY_BYTES) throw new Error("response-too-large");
-  const raw = await response.text();
-  if (new TextEncoder().encode(raw).length > MAX_REGISTRY_BYTES) throw new Error("response-too-large");
-  return JSON.parse(raw);
+  if (!response.body || declared > maxBytes) {
+    await response.body?.cancel();
+    throw new Error("response-too-large");
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let raw = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > maxBytes) {
+      await reader.cancel();
+      throw new Error("response-too-large");
+    }
+    raw += decoder.decode(value, { stream: true });
+  }
+  return JSON.parse(raw + decoder.decode());
 }
 
 function agentLike(item, source) {
@@ -583,6 +606,20 @@ function registryItems(payload) {
     if (Array.isArray(payload?.data?.[key])) return payload.data[key];
   }
   return [];
+}
+
+function a2aCardsItems(payload) {
+  if (!Array.isArray(payload?.entries)) throw new Error("invalid-a2a-cards-index");
+  return payload.entries.slice(0, 2_500).flatMap((entry) => {
+    if (!isSafePublicUrl(entry?.cardUrl) || !entry?.card?.name) return [];
+    return [{
+      id: entry.slug,
+      name: entry.card.name,
+      description: entry.card.description,
+      skills: entry.card.skills,
+      cardUrl: entry.cardUrl,
+    }];
+  });
 }
 
 function matchesQuery(agent, query) {
@@ -626,14 +663,15 @@ async function readChildAgents(env, origin, query) {
 
 async function querySource(source, query) {
   try {
-    const payload = await fetchJson(source.url);
+    const cardsIndex = source.url === A2A_CARDS_INDEX;
+    const payload = await fetchJson(source.url, 6_500, cardsIndex ? A2A_CARDS_MAX_BYTES : MAX_REGISTRY_BYTES);
     if (source.kind === "card") {
       const validation = validateAgentCard(payload);
       if (!validation.ok) throw new Error(`invalid-card:${validation.errors.join(",")}`);
       const agent = agentLike(validation.card, source.id);
       return { source: source.id, ok: true, agents: agent && matchesQuery(agent, query) ? [agent] : [] };
     }
-    const agents = registryItems(payload)
+    const agents = (cardsIndex ? a2aCardsItems(payload) : registryItems(payload))
       .slice(0, 2_500)
       .map((item) => agentLike(item, source.id))
       .filter(Boolean)

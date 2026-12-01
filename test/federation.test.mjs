@@ -33,6 +33,30 @@ test("publishes exactly the 14 canonical Owners", () => {
   assert.ok(OWNERS.every((owner) => owner.name && owner.mission && owner.capabilities.length));
 });
 
+test("discovers A2A Cards and preserves the operator card URL without treating a listing as verified", async (t) => {
+  const runtime = env();
+  const url = "https://a2acards.com/registry/index.json";
+  runtime.FEDERATION_SOURCES = JSON.stringify([{ id: "a2a-cards", url }]);
+  t.mock.method(globalThis, "fetch", async (target) => {
+    assert.equal(target, url);
+    return Response.json({ entries: [{
+      slug: "public-checklist",
+      status: "verified",
+      cardUrl: "https://checklist.example/.well-known/agent-card.json",
+      card: { name: "Checklist", description: "Accessibility reference", skills: [{ id: "status-messages" }] },
+    }, {
+      cardUrl: "http://127.0.0.1/card.json",
+      card: { name: "Private", description: "Accessibility reference" },
+    }] });
+  });
+  const response = await handleRequest(request("/.well-known/agents.json?q=status-messages"), runtime);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.deepEqual(result.sources, [{ source: "a2a-cards", ok: true, count: 1 }]);
+  assert.equal(result.results[0].cardUrl, "https://checklist.example/.well-known/agent-card.json");
+  assert.equal(result.results[0].verified, false);
+});
+
 test("gateway card follows A2A v1 discovery fields", () => {
   const card = gatewayCard("https://federation.example");
   assert.equal(card.version, "1.0.0");
