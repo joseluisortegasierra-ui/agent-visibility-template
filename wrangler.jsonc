@@ -17,7 +17,7 @@
   "vars": {
     "OWNER_CONFIG_URL": "https://raw.githubusercontent.com/joseluisortegasierra-ui/agent-visibility-template/main/config/jlosic-owners.json",
     "CHILD_CONFIG_URL": "https://raw.githubusercontent.com/joseluisortegasierra-ui/agent-visibility-template/main/config/jlosic-children.json",
-    "FEDERATION_SOURCES": "[{\"id\":\"agentbazaar\",\"kind\":\"registry\",\"url\":\"https://agentbazaar.tech/explore/agents.json\",\"description\":\"Directorio público A2A\"},{\"id\":\"a2a-traffic\",\"kind\":\"card\",\"url\":\"https://a2atraffic.com/.well-known/agent-card.json\",\"description\":\"Observatorio A2A firmado\"},{\"id\":\"jlosic-colabora\",\"kind\":\"card\",\"url\":\"https://jlosic-colabora.vercel.app/.well-known/agent-card.json\",\"description\":\"Puerta pública JLOSIC\"}]"
+    "FEDERATION_SOURCES": "[{\"id\":\"a2a-cards\",\"kind\":\"registry\",\"url\":\"https://a2acards.com/registry/index.json\",\"description\":\"Directorio independiente de fichas A2A\"},{\"id\":\"agentbazaar\",\"kind\":\"registry\",\"url\":\"https://agentbazaar.tech/explore/agents.json\",\"description\":\"Directorio público A2A\"},{\"id\":\"a2a-traffic\",\"kind\":\"card\",\"url\":\"https://a2atraffic.com/.well-known/agent-card.json\",\"description\":\"Observatorio A2A firmado\"},{\"id\":\"jlosic-colabora\",\"kind\":\"card\",\"url\":\"https://jlosic-colabora.vercel.app/.well-known/agent-card.json\",\"description\":\"Puerta pública JLOSIC\"}]"
   }
 }
 
