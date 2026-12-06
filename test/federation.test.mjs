@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   OWNERS,
   gatewayCard,
@@ -11,13 +12,17 @@ import {
 } from "../src/federation.mjs";
 
 class MemoryKV {
-  constructor() { this.values = new Map(); }
+  constructor() { this.values = new Map(); this.puts = 0; this.failOnWrite = null; }
   async get(key, type) {
     const value = this.values.get(key);
     if (value == null) return null;
     return type === "json" ? JSON.parse(value) : value;
   }
-  async put(key, value) { this.values.set(key, String(value)); }
+  async put(key, value) {
+    this.puts += 1;
+    if (this.puts === this.failOnWrite) throw new Error("KV put() limit exceeded for the day.");
+    this.values.set(key, String(value));
+  }
   async delete(key) { this.values.delete(key); }
   async list({ prefix = "", limit = 1_000 } = {}) {
     return { keys: [...this.values.keys()].filter((key) => key.startsWith(prefix)).slice(0, limit).map((name) => ({ name })), list_complete: true };
@@ -191,11 +196,12 @@ test("public contributions never evolve Owner capabilities on the scheduled cycl
     }),
   }), runtime);
   assert.equal(accepted.status, 201);
+  const before = runtime.FEDERATION_KV.puts;
   await handleScheduled({}, runtime);
   assert.equal(await runtime.FEDERATION_KV.get("a2a:owner:plazos:current"), null);
   const last = await runtime.FEDERATION_KV.get("a2a:evolution:last", "json");
-  assert.equal(last.changes, 0);
-  assert.equal(last.reason, "gitops-only-public-receipts-are-evidence");
+  assert.equal(last, null);
+  assert.equal(runtime.FEDERATION_KV.puts, before, "an unchanged scheduled check must not consume a KV write");
 });
 
 test("versioned Owner evolution preserves mission and creates a rollback key", async () => {
@@ -264,6 +270,53 @@ test("GitOps sync is idempotent and accepts no caller-supplied mission", async (
   const body = await response.json();
   assert.equal(body.reason, "gitops-main-sync");
   assert.equal(body.changes, 0);
+});
+
+test("GitOps publishes exact revisions, verifies them by reading, and spends no KV writes on a repeat", async (t) => {
+  const runtime = env();
+  runtime.OWNER_CONFIG_URL = "https://config.example/owners.json";
+  runtime.CHILD_CONFIG_URL = "https://config.example/children.json";
+  const owners = JSON.parse(readFileSync("config/jlosic-owners.json", "utf8"));
+  const children = JSON.parse(readFileSync("config/jlosic-children.json", "utf8"));
+  t.mock.method(globalThis, "fetch", async (url) => Response.json(url === runtime.OWNER_CONFIG_URL ? owners : children));
+  const syncRequest = () => request("/federation/sync", { method: "POST" });
+  const first = await handleRequest(syncRequest(), runtime);
+  assert.equal(first.status, 200);
+  assert.equal((await first.json()).gitOps.owners.changed, 14);
+  const afterFirst = runtime.FEDERATION_KV.puts;
+  assert.equal(afterFirst, 28, "one history key and one current key per Owner");
+  const second = await handleRequest(syncRequest(), runtime);
+  assert.equal(second.status, 200);
+  assert.equal((await second.json()).changes, 0);
+  assert.equal(runtime.FEDERATION_KV.puts, afterFirst);
+  const state = await handleRequest(request("/federation/config-state"), runtime);
+  const body = await state.json();
+  assert.equal(body.converged, true);
+  assert.equal(body.owners.matched, 14);
+  assert.match(body.configHashes.owners, /^[a-f0-9]{64}$/);
+});
+
+test("partial KV write is reported and cannot produce a false configuration green", async (t) => {
+  const runtime = env();
+  runtime.OWNER_CONFIG_URL = "https://config.example/owners.json";
+  runtime.CHILD_CONFIG_URL = "https://config.example/children.json";
+  const owners = JSON.parse(readFileSync("config/jlosic-owners.json", "utf8"));
+  const children = JSON.parse(readFileSync("config/jlosic-children.json", "utf8"));
+  t.mock.method(globalThis, "fetch", async (url) => Response.json(url === runtime.OWNER_CONFIG_URL ? owners : children));
+  runtime.FEDERATION_KV.failOnWrite = 2;
+  const first = await handleRequest(request("/federation/sync", { method: "POST" }), runtime);
+  assert.equal(first.status, 503);
+  const body = await first.json();
+  assert.match(body.gitOps.errors[0].error, /limit exceeded/);
+  assert.equal(body.gitOps.owners.changed, 0);
+  assert.ok(await runtime.FEDERATION_KV.get("a2a:owner:academia:v2"));
+  assert.equal(await runtime.FEDERATION_KV.get("a2a:owner:academia:current"), null);
+  const state = await handleRequest(request("/federation/config-state"), runtime);
+  assert.equal((await state.json()).converged, false);
+  runtime.FEDERATION_KV.failOnWrite = null;
+  const retry = await handleRequest(request("/federation/sync", { method: "POST" }), runtime);
+  assert.equal(retry.status, 200);
+  assert.equal((await (await handleRequest(request("/federation/config-state"), runtime)).json()).converged, true);
 });
 
 

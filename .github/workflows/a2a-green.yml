@@ -14,23 +14,22 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: node --check src/federation.mjs
-      - run: node --test test/federation.test.mjs
-      - run: node --test test/verify-live.test.mjs
-      - run: node tools/audit-a2a.mjs
-      - name: Sync validated main configuration
-        if: github.event_name != 'pull_request'
+      - name: Validate, sync, verify live and report distinct states
         env:
           JLOSIC_A2A_ORIGIN: https://jlosic-a2a-federation.joseluisortegasierra.workers.dev
-        run: |
-          node -e "fetch(process.env.JLOSIC_A2A_ORIGIN+'/federation/sync',{method:'POST'}).then(async r=>{if(!r.ok)throw Error('sync '+r.status+' '+await r.text());console.log(JSON.stringify(await r.json()))})"
-      - name: Verify live production federation
-        env:
-          JLOSIC_A2A_ORIGIN: https://jlosic-a2a-federation.joseluisortegasierra.workers.dev
-        run: node tools/verify-live.mjs
+        run: node tools/ci-state.mjs
+      - name: Preserve the state contract even when a stage fails
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: jlosic-ci-state-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/ci-state.json
+          if-no-files-found: warn
+          retention-days: 30
 

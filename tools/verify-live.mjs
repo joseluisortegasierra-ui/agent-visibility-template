@@ -1,7 +1,7 @@
 import { pathToFileURL } from "node:url";
 
 const DIRECTORY = "/.well-known/agents.json?limit=25";
-const REQUIRED_SOURCES = new Set(["agentbazaar", "a2a-traffic", "jlosic-colabora"]);
+const REQUIRED_SOURCES = new Set(["a2a-cards", "agentbazaar", "a2a-traffic", "jlosic-colabora"]);
 
 export async function verifyLive({
   origin,

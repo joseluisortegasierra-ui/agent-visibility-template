@@ -22,7 +22,7 @@
   },
   "scripts": {
     "audit": "node tools/audit-a2a.mjs",
-    "check": "node --check src/federation.mjs && node --test test/federation.test.mjs && node tools/audit-a2a.mjs",
+    "check": "node --check src/federation.mjs && node --test test/federation.test.mjs test/verify-live.test.mjs test/ci-state.test.mjs && node tools/audit-a2a.mjs",
     "deploy": "npm run check && wrangler deploy",
     "test": "node --test test/federation.test.mjs",
     "legacy:build": "tsc -b && vite build",

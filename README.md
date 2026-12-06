@@ -18,7 +18,8 @@ Cloudflare Workers; el PC y Ollama no son requisitos de operación.
 - Permite crear agentes hijos web con identidad, caducidad, misión derivada y
   autoridad no ampliada.
 - Ejecuta un ciclo cloud cada seis horas para sincronizar la configuración
-  versionada de GitHub. Las aportaciones públicas no modifican capacidades.
+  versionada de GitHub. Los ciclos sin cambios no escriben en KV. Las
+  aportaciones públicas no modifican capacidades.
 
 ## Escala real
 
@@ -55,8 +56,27 @@ Superficies principales:
 - `/message:send` (HTTP+JSON)
 - `/tasks/{id}` (estado A2A del recibo público)
 - `/federation/sync` (absorbe solo la configuración validada de `main`)
+- `/federation/config-state` (cotejo de solo lectura entre configuración
+  esperada y manifiestos publicados)
 - `/health`
 - `/llms.txt`
+
+## Contrato de CI V2
+
+El workflow distingue validación de código, sincronización GitOps, salud de
+producción y concordancia de configuración. Solo informa `GREEN` cuando las
+cuatro están acreditadas. En pull requests informa `PR_VALIDATED` y no escribe
+en producción. El JSON `jlosic-ci-state/2.0` se conserva como artefacto de
+GitHub Actions y se resume en la ejecución.
+
+Una cuota diaria agotada se marca `BLOCKED_INFRASTRUCTURE`. Se hace una sola
+petición de sincronización, sin reintentos de escritura. Después se siguen
+consultando los endpoints de lectura; el resultado deja constancia de cualquier
+escritura parcial o diferencia entre el commit y lo publicado. La operación
+no es una transacción: una sincronización interrumpida requiere cotejo y
+reintento en un ciclo posterior cuando vuelva a haber cuota.
+Tras una escritura efectiva, la concordancia puede releerse hasta tres veces
+para tolerar la propagación de KV entre regiones, sin repetir la escritura.
 
 La cuota y el coste dependen del plan cloud. En el plan Free de Workers/KV, la
 arquitectura consulta fuentes bajo demanda y conserva recibos compactos; no
