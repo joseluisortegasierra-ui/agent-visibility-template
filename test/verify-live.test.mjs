@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { verifyLive } from "../tools/verify-live.mjs";
 
-const sources = ["agentbazaar", "a2a-traffic", "jlosic-colabora"]
+const sources = ["a2a-cards", "agentbazaar", "a2a-traffic", "jlosic-colabora"]
   .map((source) => ({ source, ok: true }));
 const healthy = {
   health: { status: "ok", owners: { published: 14, complete: true }, storage: "reachable" },
@@ -45,9 +45,9 @@ test("recovers a source-level timeout without calling it healthy on the first tr
 });
 
 test("keeps a persistent missing source red after three attempts", async () => {
-  const partial = { count: 25, sources: sources.filter((s) => s.source !== "agentbazaar") };
+  const partial = { count: 25, sources: sources.filter((s) => s.source !== "a2a-cards") };
   const f = fixture([partial, partial, partial]);
-  await assert.rejects(verifyLive({ origin: "https://example.test", ...f }), /agentbazaar/);
+  await assert.rejects(verifyLive({ origin: "https://example.test", ...f }), /a2a-cards/);
   assert.deepEqual(f.delays, [2000, 4000]);
   assert.equal(f.calls.filter((path) => path === "/.well-known/agents.json").length, 3);
 });

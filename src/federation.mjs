@@ -831,7 +831,7 @@ async function currentManifest(env, owner) {
   };
 }
 
-async function evolveOwner(env, ownerKey, proposal, actor = "owner") {
+async function evolveOwner(env, ownerKey, proposal, actor = "owner", sourceMetadata = null) {
   const owner = ownerByKey(ownerKey);
   if (!owner) throw new HttpError(404, "Owner no encontrado.");
   if (containsPrivateMaterial(proposal)) throw new HttpError(400, "La propuesta contiene material privado o secretos.");
@@ -843,8 +843,10 @@ async function evolveOwner(env, ownerKey, proposal, actor = "owner") {
   const capabilities = [...new Set([...before.capabilities.filter((x) => !removals.has(x)), ...additions])].slice(0, 64);
   if (!capabilities.length) throw new HttpError(422, "Un Owner no puede quedar sin capacidades.");
   const cadenceHours = Math.max(1, Math.min(168, Number(proposal?.cadenceHours) || before.cadenceHours || 6));
+  // A direct Owner evolution must not inherit a GitOps revision it no longer represents.
+  const { sourceRevision, sourceConfigVersion, ...previous } = before;
   const next = {
-    ...before,
+    ...previous,
     version: Number(before.version || 0) + 1,
     mission: owner.mission,
     capabilities,
@@ -855,14 +857,18 @@ async function evolveOwner(env, ownerKey, proposal, actor = "owner") {
     actor: cleanText(actor, 80),
     reason: cleanText(proposal?.reason || "Mejora de capacidad basada en evidencia y dentro de misión.", 1_000),
     humanPositive: humanPositivePolicy(),
+    ...(sourceMetadata ? {
+      sourceRevision: sourceMetadata.revision,
+      sourceConfigVersion: sourceMetadata.version,
+    } : {}),
   };
   const kv = env?.FEDERATION_KV || env?.VISIBILITY_CACHE;
   if (!kv?.put) throw new HttpError(503, "El registro de evolución no está enlazado.");
   const prefix = `a2a:owner:${owner.key}`;
-  await Promise.all([
-    kv.put(`${prefix}:v${next.version}`, JSON.stringify(next)),
-    kv.put(`${prefix}:current`, JSON.stringify(next)),
-  ]);
+  // Publish the current pointer last. A failed second write remains detectable
+  // by the read-only configuration check and can be retried on the next cycle.
+  await kv.put(`${prefix}:v${next.version}`, JSON.stringify(next));
+  await kv.put(`${prefix}:current`, JSON.stringify(next));
   return { beforeVersion: before.version, manifest: next, rollbackKey: `${prefix}:v${before.version}` };
 }
 
@@ -905,10 +911,8 @@ async function spawnAgent(env, ownerKey, proposal, actor = "owner") {
   };
   const kv = env?.FEDERATION_KV || env?.VISIBILITY_CACHE;
   if (!kv?.put) throw new HttpError(503, "El registro de agentes hijos no está enlazado.");
-  await Promise.all([
-    kv.put(`a2a:child:${parent.key}:${childId}`, JSON.stringify(child), { expirationTtl: CHILD_TTL_SECONDS }),
-    kv.put(`a2a:child-id:${childId}`, JSON.stringify(child), { expirationTtl: CHILD_TTL_SECONDS }),
-  ]);
+  await kv.put(`a2a:child:${parent.key}:${childId}`, JSON.stringify(child), { expirationTtl: CHILD_TTL_SECONDS });
+  await kv.put(`a2a:child-id:${childId}`, JSON.stringify(child), { expirationTtl: CHILD_TTL_SECONDS });
   return child;
 }
 
@@ -1160,6 +1164,7 @@ async function health(env, origin) {
     status: storage === "error" ? "degraded" : "ok",
     service: "jlosic-a2a-federation",
     version: VERSION,
+    ciContract: "jlosic-ci-state/2.0",
     a2aVersion: A2A_VERSION,
     owners: { expected: 14, published: OWNERS.length, complete: OWNERS.length === 14 },
     childAgents: children.keys?.length || 0,
@@ -1204,6 +1209,100 @@ function llmsTxt(origin, owners = OWNERS) {
   return lines.join("\n");
 }
 
+function validOwnerConfig(config) {
+  if (config?.schema !== "jlosic-owner-config/1.0" || !Array.isArray(config.owners)) return false;
+  const keys = config.owners.map((item) => item?.key);
+  return keys.length === OWNERS.length && new Set(keys).size === OWNERS.length
+    && OWNERS.every((owner) => keys.includes(owner.key))
+    && config.owners.every((item) => Array.isArray(item.capabilities)
+      && item.capabilities.length > 0 && item.capabilities.every(validCapability)
+      && new Set(item.capabilities).size === item.capabilities.length
+      && Number.isInteger(item.cadenceHours) && item.cadenceHours >= 1 && item.cadenceHours <= 168
+      && Boolean(cleanText(item.publicDescription, 1_500)));
+}
+
+function validChildConfig(config) {
+  if (config?.schema !== "jlosic-child-config/1.0" || !Array.isArray(config.children) || config.children.length > 100) return false;
+  const ids = config.children.map((item) => item?.childId);
+  return new Set(ids).size === ids.length && config.children.every((item) =>
+    /^[a-z0-9](?:[a-z0-9-]{2,62})$/.test(item?.childId || "")
+    && Boolean(ownerByKey(item?.parentOwner)) && Boolean(cleanText(item?.name, 160))
+    && Boolean(cleanText(item?.mission, 1_200))
+    && Array.isArray(item?.capabilities) && item.capabilities.length > 0
+    && item.capabilities.every(validCapability)
+    && new Set(item.capabilities).size === item.capabilities.length);
+}
+
+function sameCapabilities(left, right) {
+  return Array.isArray(left) && Array.isArray(right)
+    && left.length === right.length
+    && new Set(left).size === left.length
+    && left.every((capability) => right.includes(capability));
+}
+
+function ownerMatchesConfig(manifest, item, owner, revision, version) {
+  return manifest?.sourceRevision === revision
+    && manifest?.sourceConfigVersion === version
+    && manifest?.mission === owner.mission
+    && manifest?.publicDescription === item.publicDescription
+    && manifest?.cadenceHours === item.cadenceHours
+    && sameCapabilities(manifest?.capabilities, item.capabilities);
+}
+
+function childMatchesConfig(child, item) {
+  return child?.childId === item.childId && child?.parentOwner === item.parentOwner
+    && child?.name === item.name && child?.mission === item.mission
+    && sameCapabilities(child?.capabilities, item.capabilities);
+}
+
+function isKvDailyWriteLimit(error) {
+  return /KV put\(\) limit exceeded for the day|KV_DAILY_WRITE_LIMIT/iu.test(error?.message || String(error));
+}
+
+async function configState(env) {
+  const result = {
+    schema: "jlosic-federation-config-state/1.0",
+    checkedAt: nowIso(),
+    configHashes: {},
+    owners: { expected: OWNERS.length, matched: 0, mismatches: [] },
+    children: { expected: 0, matched: 0, mismatches: [] },
+    errors: [],
+  };
+  const configUrl = cleanText(env?.OWNER_CONFIG_URL || "", 500);
+  const childrenUrl = cleanText(env?.CHILD_CONFIG_URL || "", 500);
+  if (!isSafePublicUrl(configUrl)) result.errors.push({ source: "owners", error: "owner-config-url" });
+  else try {
+    const config = await fetchJson(configUrl);
+    if (!validOwnerConfig(config)) throw new Error("owner-config-schema-or-coverage");
+    result.configHashes.owners = await sha256Hex(JSON.stringify(config));
+    result.owners.version = cleanText(config.version || "", 80);
+    for (const item of config.owners) {
+      const owner = ownerByKey(item.key);
+      const revision = await sha256Hex(JSON.stringify(item));
+      const current = await currentManifest(env, owner);
+      if (ownerMatchesConfig(current, item, owner, revision, result.owners.version)) result.owners.matched += 1;
+      else result.owners.mismatches.push({ key: item.key, expectedRevision: revision, publishedRevision: current.sourceRevision || null });
+    }
+  } catch (error) { result.errors.push({ source: "owners", error: cleanText(error?.message || String(error), 160) }); }
+  if (!isSafePublicUrl(childrenUrl)) result.errors.push({ source: "children", error: "child-config-url" });
+  else try {
+    const config = await fetchJson(childrenUrl);
+    if (!validChildConfig(config)) throw new Error("child-config-schema-or-coverage");
+    result.configHashes.children = await sha256Hex(JSON.stringify(config));
+    result.children.version = cleanText(config.version || "", 80);
+    result.children.expected = config.children.length;
+    for (const item of config.children) {
+      const child = await childById(env, item.childId);
+      if (childMatchesConfig(child, item)) result.children.matched += 1;
+      else result.children.mismatches.push({ childId: item.childId, published: Boolean(child) });
+    }
+  } catch (error) { result.errors.push({ source: "children", error: cleanText(error?.message || String(error), 160) }); }
+  result.converged = result.errors.length === 0
+    && result.owners.matched === result.owners.expected
+    && result.children.matched === result.children.expected;
+  return result;
+}
+
 async function syncGitOps(env) {
   const configUrl = cleanText(env?.OWNER_CONFIG_URL || "", 500);
   const childrenUrl = cleanText(env?.CHILD_CONFIG_URL || "", 500);
@@ -1211,42 +1310,50 @@ async function syncGitOps(env) {
   if (configUrl && isSafePublicUrl(configUrl)) {
     try {
       const config = await fetchJson(configUrl);
-      if (config?.schema !== "jlosic-owner-config/1.0" || !Array.isArray(config.owners)) throw new Error("owner-config-schema");
-      for (const item of config.owners.slice(0, 14)) {
+      if (!validOwnerConfig(config)) throw new Error("owner-config-schema-or-coverage");
+      result.owners.configHash = await sha256Hex(JSON.stringify(config));
+      for (const item of config.owners) {
         const owner = ownerByKey(cleanText(item?.key, 64));
-        if (!owner) continue;
         result.owners.checked += 1;
         const sourceRevision = await sha256Hex(JSON.stringify(item));
         const current = await currentManifest(env, owner);
-        if (current.sourceRevision === sourceRevision) continue;
-        const evolved = await evolveOwner(env, owner.key, {
-          addCapabilities: (item.capabilities || []).filter((capability) => !current.capabilities.includes(capability)),
-          removeCapabilities: current.capabilities.filter((capability) => !(item.capabilities || owner.capabilities).includes(capability)),
-          cadenceHours: item.cadenceHours,
-          publicDescription: item.publicDescription || owner.mission,
-          reason: `Sincronización GitOps ${cleanText(config.version || "sin versión", 80)}; misión canónica conservada.`,
-        }, "github-main-sync");
-        const next = { ...evolved.manifest, sourceRevision, sourceConfigVersion: cleanText(config.version || "", 80) };
-        const kv = env?.FEDERATION_KV || env?.VISIBILITY_CACHE;
-        await Promise.all([
-          kv.put(`a2a:owner:${owner.key}:v${next.version}`, JSON.stringify(next)),
-          kv.put(`a2a:owner:${owner.key}:current`, JSON.stringify(next)),
-        ]);
-        result.owners.changed += 1;
+        if (ownerMatchesConfig(current, item, owner, sourceRevision, cleanText(config.version || "", 80))) continue;
+        try {
+          await evolveOwner(env, owner.key, {
+            addCapabilities: item.capabilities.filter((capability) => !current.capabilities.includes(capability)),
+            removeCapabilities: current.capabilities.filter((capability) => !item.capabilities.includes(capability)),
+            cadenceHours: item.cadenceHours,
+            publicDescription: item.publicDescription,
+            reason: `Sincronización GitOps ${cleanText(config.version || "sin versión", 80)}; misión canónica conservada.`,
+          }, "github-main-sync", { revision: sourceRevision, version: cleanText(config.version || "", 80) });
+          result.owners.changed += 1;
+        } catch (error) {
+          result.errors.push({ source: "owners", key: owner.key, error: cleanText(error?.message || String(error), 160) });
+          if (isKvDailyWriteLimit(error)) break;
+        }
       }
     } catch (error) { result.errors.push({ source: "owners", error: cleanText(error?.message || String(error), 160) }); }
   }
+  if (result.errors.some((entry) => isKvDailyWriteLimit(entry.error))) return result;
   if (childrenUrl && isSafePublicUrl(childrenUrl)) {
     try {
       const config = await fetchJson(childrenUrl);
-      if (config?.schema !== "jlosic-child-config/1.0" || !Array.isArray(config.children)) throw new Error("child-config-schema");
-      for (const item of config.children.slice(0, 100)) {
+      if (!validChildConfig(config)) throw new Error("child-config-schema-or-coverage");
+      result.children.configHash = await sha256Hex(JSON.stringify(config));
+      for (const item of config.children) {
         result.children.checked += 1;
-        const childId = cleanText(item?.childId, 64);
-        if (!/^[a-z0-9](?:[a-z0-9-]{2,62})$/.test(childId)) continue;
-        if (await childById(env, childId)) continue;
-        await spawnAgent(env, item.parentOwner, { ...item, childId, attestation: "mission-subset" }, "github-main-sync");
-        result.children.created += 1;
+        const existing = await childById(env, item.childId);
+        if (existing) {
+          if (!childMatchesConfig(existing, item)) result.errors.push({ source: "children", key: item.childId, error: "child-config-mismatch" });
+          continue;
+        }
+        try {
+          await spawnAgent(env, item.parentOwner, { ...item, attestation: "mission-subset" }, "github-main-sync");
+          result.children.created += 1;
+        } catch (error) {
+          result.errors.push({ source: "children", key: item.childId, error: cleanText(error?.message || String(error), 160) });
+          if (isKvDailyWriteLimit(error)) break;
+        }
       }
     } catch (error) { result.errors.push({ source: "children", error: cleanText(error?.message || String(error), 160) }); }
   }
@@ -1263,7 +1370,9 @@ async function scheduledEvolution(env) {
     reason: "gitops-only-public-receipts-are-evidence",
     gitOps,
   };
-  await kv.put("a2a:evolution:last", JSON.stringify(record));
+  if (record.changes > 0 && gitOps.errors.length === 0) {
+    await kv.put("a2a:evolution:last", JSON.stringify(record));
+  }
   return record;
 }
 
@@ -1298,6 +1407,9 @@ export async function handleRequest(request, env = {}, ctx = {}) {
   }
   if (request.method === "GET" && ["/health", "/api/salud"].includes(path)) return json(await health(env, origin));
   if (request.method === "GET" && path === "/federation/sources") return json({ sources: federationSources(env) });
+  if (request.method === "GET" && path === "/federation/config-state") {
+    return json(await configState(env));
+  }
   if (request.method === "GET" && path === "/extensions/human-positive/v1") return json(humanPositivePolicy(), 200, { "cache-control": "public, max-age=3600" });
   if (request.method === "GET" && path === "/extensions/federation/v1") {
     return json({
@@ -1341,15 +1453,15 @@ export async function handleRequest(request, env = {}, ctx = {}) {
   if (request.method === "POST" && path === "/federation/sync") {
     try {
       const gitOps = await syncGitOps(env);
-      const kv = env?.FEDERATION_KV || env?.VISIBILITY_CACHE;
       const record = {
         checkedAt: nowIso(),
         changes: gitOps.owners.changed + gitOps.children.created,
         reason: "gitops-main-sync",
         gitOps,
       };
-      if (kv?.put) await kv.put("a2a:evolution:last", JSON.stringify(record));
-      return json(record);
+      // The response is the receipt. No KV write is needed for an unchanged
+      // configuration; errors, including partial writes, remain visible.
+      return json(record, gitOps.errors.length ? 503 : 200);
     } catch (error) { return json({ error: error.message || "No se pudo sincronizar la configuración GitOps." }, error.status || 503); }
   }
   const evolveMatch = path.match(/^\/owners\/([a-z0-9-]+)\/evolve$/);
