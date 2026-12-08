@@ -12,6 +12,19 @@ permissions:
   contents: read
 
 jobs:
+  packaging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npm run legacy:build
+      - run: npm exec -- vitest run
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 8

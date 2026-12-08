@@ -1,4 +1,5 @@
-import { env, SELF } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { SELF } from "cloudflare:test";
 import { beforeAll, describe, it, expect } from "vitest";
 import { ENRICHED_KEY } from "../src/lib/store";
 import type { Resource } from "../src/lib/types";

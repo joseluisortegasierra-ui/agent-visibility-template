@@ -1,20 +1,17 @@
-import { defineWorkersProject } from "@cloudflare/vitest-pool-workers/config";
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
+import { defineConfig } from "vitest/config";
+import worker from "./wrangler.legacy.json";
 
-export default defineWorkersProject({
-	test: {
-		testTimeout: 60000,
-		poolOptions: {
-			workers: {
-				singleWorker: true,
-				remoteBindings: false,
-				wrangler: {
-					configPath: "./wrangler.jsonc",
-				},
-				miniflare: {
-					// Provide the admin secret for the mutating-route tests.
-					bindings: { ADMIN_TOKEN: "test-token" },
-				},
-			},
-		},
-	},
+export default defineConfig({
+  plugins: [
+    cloudflareTest({
+      main: worker.main,
+      miniflare: {
+        compatibilityDate: worker.compatibility_date,
+        kvNamespaces: ["VISIBILITY_CACHE"],
+        bindings: { ...worker.vars, ADMIN_TOKEN: "test-token" },
+      },
+    }),
+  ],
+  test: { include: ["test/index.test.ts"], testTimeout: 60000 },
 });
