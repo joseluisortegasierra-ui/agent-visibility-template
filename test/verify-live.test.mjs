@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { verifyLive } from "../tools/verify-live.mjs";
+import config from "../config/jlosic-owners.json" with { type: "json" };
 
 const sources = ["a2a-cards", "agentbazaar", "a2a-traffic", "jlosic-colabora"]
-  .map((source) => ({ source, ok: true }));
+  .map((source) => ({ source, ok: true, count: 1 }));
+const results = config.owners.map(({ key }) => ({ id: `jlosic:${key}` }));
 const healthy = {
   health: { status: "ok", owners: { published: 14, complete: true }, storage: "reachable" },
   card: { name: "JLOSIC", version: "1.0.0" },
-  directory: { count: 25, sources },
+  directory: { protocol: "jlosic-federation/1.0", count: results.length, results, sources },
 };
 
 function fixture(directoryReplies, overrides = {}) {
@@ -35,7 +37,7 @@ test("recovers a transient directory timeout and reports the retry", async () =>
 });
 
 test("recovers a source-level timeout without calling it healthy on the first try", async () => {
-  const timedOut = { count: 25, sources: sources.map((item) => item.source === "agentbazaar"
+  const timedOut = { ...healthy.directory, sources: sources.map((item) => item.source === "agentbazaar"
     ? { source: item.source, ok: false, error: "The operation was aborted due to timeout" } : item) };
   const f = fixture([timedOut, healthy.directory]);
   const result = await verifyLive({ origin: "https://example.test", ...f });
@@ -45,7 +47,7 @@ test("recovers a source-level timeout without calling it healthy on the first tr
 });
 
 test("keeps a persistent missing source red after three attempts", async () => {
-  const partial = { count: 25, sources: sources.filter((s) => s.source !== "a2a-cards") };
+  const partial = { ...healthy.directory, sources: sources.filter((s) => s.source !== "a2a-cards") };
   const f = fixture([partial, partial, partial]);
   await assert.rejects(verifyLive({ origin: "https://example.test", ...f }), /a2a-cards/);
   assert.deepEqual(f.delays, [2000, 4000]);
@@ -56,4 +58,15 @@ test("does not hide a failure of JLOSIC's own health", async () => {
   const f = fixture([healthy.directory], { health: { ...healthy.health, status: "degraded" } });
   await assert.rejects(verifyLive({ origin: "https://example.test", ...f }), /Own federation unhealthy/);
   assert.deepEqual(f.calls, ["/health"]);
+});
+
+test("a declared count, duplicate Owner, or empty upstream cannot certify the directory", async () => {
+  for (const change of [
+    { results: [] }, { results: [results[1], ...results.slice(1)] },
+    { sources: [...sources, sources[0]] }, { sources: [{ ...sources[0], count: 0 }, ...sources.slice(1)] },
+    { protocol: "unknown" },
+  ]) {
+    const f = fixture([{ ...healthy.directory, ...change }]);
+    await assert.rejects(verifyLive({ origin: "https://example.test", attempts: 1, ...f }), /Live directory failed/);
+  }
 });

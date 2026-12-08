@@ -83,4 +83,16 @@ arquitectura consulta fuentes bajo demanda y conserva recibos compactos; no
 usa cómputo local, pero tampoco describe el cómputo cloud como ilimitado o
 gratuito por definición.
 
+## Compilación y despliegue en Cloudflare
+
+Este repositorio mantiene dos Workers. La federación de Owners usa
+`src/federation.mjs` y `wrangler.jsonc`. `npm run build` ejecuta sus pruebas y
+empaqueta el Worker en local. La plantilla histórica usa `src/worker/index.ts`
+y `wrangler.legacy.json`. Se compila con `npm run legacy:build` y su suite de
+Workers se ejecuta con `npm exec -- vitest run`.
+
+Cloudflare usa un disparador por Worker para los cambios de sus propias rutas.
+Los cambios en dependencias compartidas comprueban ambos. Una rama de trabajo
+sube una versión de prueba y la rama `main` publica el Worker correspondiente.
+
 

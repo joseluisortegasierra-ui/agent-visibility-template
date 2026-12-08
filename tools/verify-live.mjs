@@ -1,7 +1,9 @@
 import { pathToFileURL } from "node:url";
+import owners from "../config/jlosic-owners.json" with { type: "json" };
 
 const DIRECTORY = "/.well-known/agents.json?limit=25";
 const REQUIRED_SOURCES = new Set(["a2a-cards", "agentbazaar", "a2a-traffic", "jlosic-colabora"]);
+const OWNER_IDS = owners.owners.map(({ key }) => `jlosic:${key}`);
 
 export async function verifyLive({
   origin,
@@ -33,22 +35,30 @@ export async function verifyLive({
     try {
       const directory = await read(DIRECTORY);
       const sources = directory.sources;
-      if (!Number.isInteger(directory.count) || directory.count < 14 || !Array.isArray(sources)) {
+      if (directory.protocol !== "jlosic-federation/1.0" || !Array.isArray(directory.results) ||
+          directory.count !== directory.results.length || !Array.isArray(sources)) {
         throw new Error(`Directory incomplete: ${JSON.stringify({ count: directory.count, sources: Array.isArray(sources) ? sources.length : null })}`);
       }
+      const ownerRows = directory.results.filter((row) => typeof row?.id === "string" && row.id.startsWith("jlosic:"));
+      const publishedOwners = new Set(ownerRows.map((row) => row.id));
+      if (ownerRows.length !== OWNER_IDS.length || OWNER_IDS.some((id) => !publishedOwners.has(id))) {
+        throw new Error("Directory does not contain every canonical Owner exactly once");
+      }
       const byId = new Map(sources.map((source) => [source.source, source]));
+      if (byId.size !== sources.length) throw new Error("Duplicate source in directory");
       const missing = [...REQUIRED_SOURCES].filter((id) => !byId.has(id));
-      const failed = sources.filter((source) => source.ok !== true)
+      const failed = sources.filter((source) => source.ok !== true || !Number.isInteger(source.count) ||
+        source.count < (REQUIRED_SOURCES.has(source.source) ? 1 : 0))
         .map((source) => ({ source: source.source, error: source.error || "source not healthy" }));
       if (missing.length || failed.length) {
         throw new Error(`Sources unavailable: ${JSON.stringify({ missing, failed })}`);
       }
       return {
         health: health.status,
-        owners: health.owners.published,
+        owners: publishedOwners.size,
         card: card.name,
         directory: directory.count,
-        sources: sources.map((source) => ({ source: source.source, ok: true })),
+        sources: sources.map(({ source, count }) => ({ source, ok: true, count })),
         directoryAttempts: attempt,
         recoveredAfterRetry: attempt > 1,
         previousFailures,

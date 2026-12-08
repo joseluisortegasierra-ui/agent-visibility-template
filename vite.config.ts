@@ -6,5 +6,5 @@ export default defineConfig({
 	optimizeDeps: {
 		exclude: ["hono", "hono/cors"],
 	},
-	plugins: [react(), cloudflare({ remoteBindings: false })],
+	plugins: [react(), cloudflare({ configPath: "./wrangler.legacy.json", remoteBindings: false })],
 });
