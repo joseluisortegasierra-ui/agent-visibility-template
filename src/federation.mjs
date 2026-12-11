@@ -18,6 +18,7 @@ export const HUMAN_POSITIVE_EXTENSION =
 const MAX_JSON_BYTES = 64_000;
 const MAX_REGISTRY_BYTES = 1_500_000;
 const A2A_CARDS_INDEX = "https://a2acards.com/registry/index.json";
+const A2A_CARDS_SUMMARY = "https://a2acards.com/registry/summary.json";
 const A2A_CARDS_MAX_BYTES = 3_000_000;
 const MAX_RESULTS = 100;
 const RECEIPT_TTL_SECONDS = 60 * 60 * 24 * 30;
@@ -133,7 +134,7 @@ export const DEFAULT_FEDERATION_SOURCES = Object.freeze([
   {
     id: "a2a-cards",
     kind: "registry",
-    url: A2A_CARDS_INDEX,
+    url: A2A_CARDS_SUMMARY,
     description: "Directorio independiente de fichas A2A con enlaces publicados por sus operadores.",
   },
   {
@@ -622,6 +623,22 @@ function a2aCardsItems(payload) {
   });
 }
 
+function a2aCardsSummaryItems(payload) {
+  if (payload?.schemaVersion !== "1.0" || !Array.isArray(payload?.entries)) {
+    throw new Error("invalid-a2a-cards-summary");
+  }
+  return payload.entries.slice(0, 2_500).flatMap((entry) => {
+    if (!isSafePublicUrl(entry?.cardUrl) || typeof entry?.name !== "string" || !entry.name.trim()) return [];
+    return [{
+      id: entry.slug,
+      name: entry.name,
+      description: entry.description,
+      capabilities: Array.isArray(entry.tags) ? entry.tags : [],
+      cardUrl: entry.cardUrl,
+    }];
+  });
+}
+
 function matchesQuery(agent, query) {
   if (!query) return true;
   const haystack = `${agent.name} ${agent.description} ${(agent.capabilities || []).join(" ")}`.toLocaleLowerCase("es");
@@ -671,7 +688,9 @@ async function querySource(source, query) {
       const agent = agentLike(validation.card, source.id);
       return { source: source.id, ok: true, agents: agent && matchesQuery(agent, query) ? [agent] : [] };
     }
-    const agents = (cardsIndex ? a2aCardsItems(payload) : registryItems(payload))
+    const agents = (source.url === A2A_CARDS_SUMMARY
+      ? a2aCardsSummaryItems(payload)
+      : cardsIndex ? a2aCardsItems(payload) : registryItems(payload))
       .slice(0, 2_500)
       .map((item) => agentLike(item, source.id))
       .filter(Boolean)
