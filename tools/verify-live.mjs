@@ -58,7 +58,7 @@ export async function verifyLive({
         owners: publishedOwners.size,
         card: card.name,
         directory: directory.count,
-        sources: sources.map(({ source, count }) => ({ source, ok: true, count })),
+        sources: sources.map(({ source, count, retrieval }) => ({ source, ok: true, count, ...(retrieval ? { retrieval } : {}) })),
         directoryAttempts: attempt,
         recoveredAfterRetry: attempt > 1,
         previousFailures,
@@ -78,4 +78,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     .then((result) => console.log(JSON.stringify(result)))
     .catch((error) => { console.error(error.message); process.exitCode = 1; });
 }
+
 

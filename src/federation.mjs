@@ -19,7 +19,10 @@ const MAX_JSON_BYTES = 64_000;
 const MAX_REGISTRY_BYTES = 1_500_000;
 const A2A_CARDS_INDEX = "https://a2acards.com/registry/index.json";
 const A2A_CARDS_SUMMARY = "https://a2acards.com/registry/summary.json";
+const A2A_CARDS_PUBLISHER_DATA = "https://raw.githubusercontent.com/stliu/a2acards/main/registry/crawled/cards.json";
 const A2A_CARDS_MAX_BYTES = 3_000_000;
+const A2A_CARDS_PUBLISHER_MAX_BYTES = 4_000_000;
+const A2A_CARDS_MAX_AGE_MS = 72 * 60 * 60 * 1_000;
 const MAX_RESULTS = 100;
 const RECEIPT_TTL_SECONDS = 60 * 60 * 24 * 30;
 const AGENT_TTL_SECONDS = 60 * 60 * 24 * 90;
@@ -681,21 +684,53 @@ async function readChildAgents(env, origin, query) {
 async function querySource(source, query) {
   try {
     const cardsIndex = source.url === A2A_CARDS_INDEX;
-    const payload = await fetchJson(source.url, 6_500, cardsIndex ? A2A_CARDS_MAX_BYTES : MAX_REGISTRY_BYTES);
+    let payload;
+    let retrieval;
+    try {
+      payload = await fetchJson(source.url, 6_500, cardsIndex ? A2A_CARDS_MAX_BYTES : MAX_REGISTRY_BYTES);
+    } catch (primaryError) {
+      // The publisher explicitly exposes this same daily crawl in its public
+      // repository. Keep the failed transport and the narrower coverage visible.
+      const officialCardsSource = source.url === A2A_CARDS_SUMMARY || cardsIndex;
+      const transportFailure = /^(?:http-(?:403|429|5\d\d)|fetch failed)$/u.test(primaryError.message)
+        || primaryError.name === "TimeoutError" || primaryError.name === "AbortError";
+      if (!officialCardsSource || !transportFailure) throw primaryError;
+      try {
+        payload = await fetchJson(A2A_CARDS_PUBLISHER_DATA, 6_500, A2A_CARDS_PUBLISHER_MAX_BYTES);
+        const crawledAt = Date.parse(payload?.lastCrawledAt || "");
+        const age = Date.now() - crawledAt;
+        if (!Array.isArray(payload?.entries) || !Number.isFinite(crawledAt)
+            || age < -5 * 60 * 1_000 || age > A2A_CARDS_MAX_AGE_MS) {
+          throw new Error("publisher-crawl-stale-or-invalid");
+        }
+        retrieval = {
+          url: A2A_CARDS_PUBLISHER_DATA,
+          mode: "official-publisher-crawl",
+          coverage: "crawled-entries-only",
+          crawledAt: payload.lastCrawledAt,
+          primaryUrl: source.url,
+          primaryError: cleanText(primaryError.message, 160),
+        };
+      } catch (fallbackError) {
+        throw new Error(`primary:${primaryError.message}; publisher:${fallbackError.message}`);
+      }
+    }
     if (source.kind === "card") {
       const validation = validateAgentCard(payload);
       if (!validation.ok) throw new Error(`invalid-card:${validation.errors.join(",")}`);
       const agent = agentLike(validation.card, source.id);
       return { source: source.id, ok: true, agents: agent && matchesQuery(agent, query) ? [agent] : [] };
     }
-    const agents = (source.url === A2A_CARDS_SUMMARY
+    const agents = (retrieval
+      ? a2aCardsItems(payload)
+      : source.url === A2A_CARDS_SUMMARY
       ? a2aCardsSummaryItems(payload)
       : cardsIndex ? a2aCardsItems(payload) : registryItems(payload))
       .slice(0, 2_500)
       .map((item) => agentLike(item, source.id))
       .filter(Boolean)
       .filter((agent) => matchesQuery(agent, query));
-    return { source: source.id, ok: true, agents };
+    return { source: source.id, ok: true, agents, ...(retrieval ? { retrieval } : {}) };
   } catch (error) {
     return { source: source.id, ok: false, agents: [], error: cleanText(error?.message || String(error), 160) };
   }
@@ -727,7 +762,7 @@ export async function searchAgents(env, origin, options = {}) {
     totalInThisFederatedPass: deduped.length,
     cursor: offset + results.length < deduped.length ? String(offset + results.length) : null,
     results,
-    sources: live.map(({ source, ok, error, agents }) => ({ source, ok, count: agents.length, ...(error ? { error } : {}) })),
+    sources: live.map(({ source, ok, error, agents, retrieval }) => ({ source, ok, count: agents.length, ...(error ? { error } : {}), ...(retrieval ? { retrieval } : {}) })),
     scope:
       "Consulta federada y paginada. El total no afirma representar todos los agentes de Internet; nuevas fuentes y pares pueden añadirse sin migrar el catálogo local.",
   };
@@ -1514,5 +1549,6 @@ export default {
   fetch: handleRequest,
   scheduled: handleScheduled,
 };
+
 
 
