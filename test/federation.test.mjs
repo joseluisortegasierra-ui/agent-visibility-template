@@ -92,6 +92,68 @@ test("gateway card follows A2A v1 discovery fields", () => {
   assert.ok(card.skills.some((skill) => skill.id === "spawn-agent"));
 });
 
+const publisherCrawl = "https://raw.githubusercontent.com/stliu/a2acards/main/registry/crawled/cards.json";
+const crawlFixture = () => ({ lastCrawledAt: new Date().toISOString(), entries: [{
+  slug: "publisher-example", cardUrl: "https://checklist.example/.well-known/agent-card.json",
+  card: { name: "Checklist", description: "Public checklist", skills: [{ id: "status-messages" }] },
+}, { cardUrl: "http://127.0.0.1/card.json", card: { name: "Private" } }] });
+
+test("recovers a blocked public summary through a fresh publisher crawl with provenance", async (t) => {
+  const runtime = env();
+  const primary = "https://a2acards.com/registry/summary.json";
+  runtime.FEDERATION_SOURCES = JSON.stringify([{ id: "a2a-cards", url: primary }]);
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    requests.push(url);
+    assert.ok(url === primary || url === publisherCrawl);
+    return url === primary ? new Response("Forbidden", { status: 403 }) : Response.json(crawlFixture());
+  });
+  const result = await (await handleRequest(request("/.well-known/agents.json?q=status-messages"), runtime)).json();
+  assert.deepEqual(requests, [primary, publisherCrawl]);
+  assert.equal(result.sources[0].ok, true);
+  assert.equal(result.sources[0].count, 1);
+  assert.equal(result.sources[0].retrieval.url, publisherCrawl);
+  assert.equal(result.sources[0].retrieval.primaryError, "http-403");
+  assert.equal(result.sources[0].retrieval.coverage, "crawled-entries-only");
+  assert.equal(result.results[0].verified, false);
+  assert.equal(runtime.FEDERATION_KV.puts, 0);
+});
+
+for (const failure of ["stale", "invalid", "oversized", "unavailable"]) {
+  test(`keeps a failed source red when its publisher crawl is ${failure}`, async (t) => {
+    const runtime = env();
+    const primary = "https://a2acards.com/registry/summary.json";
+    runtime.FEDERATION_SOURCES = JSON.stringify([{ id: "a2a-cards", url: primary }]);
+    t.mock.method(globalThis, "fetch", async (url) => {
+      if (url === primary) return new Response("Unavailable", { status: 503 });
+      assert.equal(url, publisherCrawl);
+      if (failure === "oversized") return new Response("{}", { headers: { "content-length": "4000001" } });
+      if (failure === "unavailable") return new Response("Unavailable", { status: 503 });
+      const data = crawlFixture();
+      if (failure === "stale") data.lastCrawledAt = new Date(Date.now() - 73 * 3600000).toISOString();
+      if (failure === "invalid") delete data.entries;
+      return Response.json(data);
+    });
+    const result = await (await handleRequest(request("/.well-known/agents.json"), runtime)).json();
+    assert.equal(result.sources[0].ok, false);
+    assert.equal(result.sources[0].count, 0);
+    assert.match(result.sources[0].error, /^primary:http-503; publisher:/);
+  });
+}
+
+test("does not substitute publisher data for an unrelated configured source", async (t) => {
+  const runtime = env();
+  const primary = "https://unrelated.example/registry/summary.json";
+  runtime.FEDERATION_SOURCES = JSON.stringify([{ id: "a2a-cards", url: primary }]);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(url, primary);
+    return new Response("Forbidden", { status: 403 });
+  });
+  const result = await (await handleRequest(request("/.well-known/agents.json"), runtime)).json();
+  assert.equal(result.sources[0].ok, false);
+  assert.equal(result.sources[0].error, "http-403");
+});
+
 test("every Owner card uses a tenant on the shared A2A interface", () => {
   for (const owner of OWNERS) {
     const card = ownerCard(owner, "https://federation.example");
@@ -339,5 +401,6 @@ test("partial KV write is reported and cannot produce a false configuration gree
   assert.equal(retry.status, 200);
   assert.equal((await (await handleRequest(request("/federation/config-state"), runtime)).json()).converged, true);
 });
+
 
 

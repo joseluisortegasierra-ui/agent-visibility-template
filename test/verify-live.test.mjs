@@ -60,6 +60,19 @@ test("does not hide a failure of JLOSIC's own health", async () => {
   assert.deepEqual(f.calls, ["/health"]);
 });
 
+test("preserves official publisher fallback provenance in the production receipt", async () => {
+  const retrieval = {
+    url: "https://raw.githubusercontent.com/stliu/a2acards/main/registry/crawled/cards.json",
+    mode: "official-publisher-crawl", coverage: "crawled-entries-only",
+    primaryUrl: "https://a2acards.com/registry/summary.json", primaryError: "http-403",
+    crawledAt: new Date().toISOString(),
+  };
+  const f = fixture([{ ...healthy.directory, sources: sources.map((row) => row.source === "a2a-cards"
+    ? { ...row, retrieval } : row) }]);
+  const result = await verifyLive({ origin: "https://example.test", ...f });
+  assert.deepEqual(result.sources[0].retrieval, retrieval);
+});
+
 test("a declared count, duplicate Owner, or empty upstream cannot certify the directory", async () => {
   for (const change of [
     { results: [] }, { results: [results[1], ...results.slice(1)] },
@@ -70,3 +83,4 @@ test("a declared count, duplicate Owner, or empty upstream cannot certify the di
     await assert.rejects(verifyLive({ origin: "https://example.test", attempts: 1, ...f }), /Live directory failed/);
   }
 });
+
