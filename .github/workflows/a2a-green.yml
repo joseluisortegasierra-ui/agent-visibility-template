@@ -30,7 +30,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: legacy-worker-${{ github.sha }}
-          path: audit-bundle/
+          path: |
+            audit-bundle/
+            dist/
           if-no-files-found: error
           retention-days: 7
   verify:

@@ -76,6 +76,14 @@ interface AiResult {
 	response?: unknown;
 }
 
+/** Dynamic text-model binding; generated Ai overloads narrow arbitrary model IDs to never. */
+interface AiTextGeneration {
+	run(model: string, input: Record<string, unknown>, options: {
+		signal: AbortSignal;
+		rejectIfBusy: boolean;
+	}): Promise<unknown>;
+}
+
 function asString(v: unknown): string {
 	if (typeof v === "string") return v;
 	if (v == null) return "";
@@ -135,7 +143,8 @@ async function enrichResourceWithinBudget(
 	const trimmed = trimContent(raw.body);
 
 	try {
-		const res = (await Promise.race([ai.run(model as keyof AiModels, {
+		const textModel = ai as unknown as AiTextGeneration;
+		const res = (await Promise.race([textModel.run(model, {
 			messages: [
 				{ role: "system", content: SYSTEM_PROMPT },
 				{ role: "user", content: trimmed },
