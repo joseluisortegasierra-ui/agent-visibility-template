@@ -9,6 +9,35 @@
 import type { RawResource, Resource } from "../lib/types";
 
 const MAX_INPUT_BYTES = 60_000;
+export const ENRICHMENT_BUDGET_MS = 8_000;
+
+/** One deadline for the complete public read, including every resource. */
+function enrichmentBudget() {
+	const controller = new AbortController();
+	const deadline = Date.now() + ENRICHMENT_BUDGET_MS;
+	let rejectTimeout!: (reason: unknown) => void;
+	const timeout = new Promise<never>((_, reject) => { rejectTimeout = reject; });
+	// Also handle expiry before a model request is started.
+	void timeout.catch(() => {});
+	const expire = () => {
+		if (controller.signal.aborted) return;
+		const reason = new DOMException("AI enrichment deadline exceeded", "TimeoutError");
+		rejectTimeout(reason);
+		controller.abort(reason);
+	};
+	const timer = setTimeout(expire, ENRICHMENT_BUDGET_MS);
+	return {
+		signal: controller.signal,
+		timeout,
+		expired() {
+			if (Date.now() >= deadline) expire();
+			return controller.signal.aborted;
+		},
+		close() { clearTimeout(timer); },
+	};
+}
+
+type EnrichmentBudget = ReturnType<typeof enrichmentBudget>;
 
 /**
  * Trim source content to a model-feedable window. Strips script/style/svg and
@@ -45,6 +74,14 @@ Rules:
 
 interface AiResult {
 	response?: unknown;
+}
+
+/** Dynamic text-model binding; generated Ai overloads narrow arbitrary model IDs to never. */
+interface AiTextGeneration {
+	run(model: string, input: Record<string, unknown>, options: {
+		signal: AbortSignal;
+		rejectIfBusy: boolean;
+	}): Promise<unknown>;
 }
 
 function asString(v: unknown): string {
@@ -88,21 +125,42 @@ export async function enrichResource(
 	model: string,
 	raw: RawResource,
 ): Promise<Resource> {
+	const budget = enrichmentBudget();
+	try {
+		return await enrichResourceWithinBudget(ai, model, raw, budget);
+	} finally {
+		budget.close();
+	}
+}
+
+async function enrichResourceWithinBudget(
+	ai: Ai,
+	model: string,
+	raw: RawResource,
+	budget: EnrichmentBudget,
+): Promise<Resource> {
+	if (budget.expired()) return fallbackEnrichment(raw, model, "deadline-exceeded");
 	const trimmed = trimContent(raw.body);
 
 	try {
-		const res = (await ai.run(model as keyof AiModels, {
+		const textModel = ai as unknown as AiTextGeneration;
+		const res = (await Promise.race([textModel.run(model, {
 			messages: [
 				{ role: "system", content: SYSTEM_PROMPT },
 				{ role: "user", content: trimmed },
 			],
 			max_tokens: 1200,
-		})) as AiResult;
+		}, { signal: budget.signal, rejectIfBusy: true }), budget.timeout])) as AiResult;
+		// A binding may resolve partial output from its abort callback.
+		if (budget.expired()) return fallbackEnrichment(raw, model, "deadline-exceeded");
 
 		const parsed =
 			res?.response && typeof res.response === "object"
 				? (res.response as Record<string, unknown>)
 				: parseJsonLoose(asString(res?.response).trim());
+		if (![parsed.title, parsed.summary, parsed.content].some((value) => typeof value === "string" && value.trim())) {
+			return fallbackEnrichment(raw, model, "invalid-response");
+		}
 
 		const title =
 			(typeof parsed.title === "string" && parsed.title.trim()) ||
@@ -126,7 +184,7 @@ export async function enrichResource(
 			model,
 		};
 	} catch {
-		return fallbackEnrichment(raw, model);
+		return fallbackEnrichment(raw, model, budget.expired() ? "deadline-exceeded" : "model-error");
 	}
 }
 
@@ -137,14 +195,24 @@ export async function enrichAll(
 	raws: RawResource[],
 ): Promise<Resource[]> {
 	const out: Resource[] = [];
-	for (const raw of raws) {
-		out.push(await enrichResource(ai, model, raw));
+	const budget = enrichmentBudget();
+	try {
+		for (const raw of raws) {
+			// Expired work uses source text without starting another inference.
+			out.push(await enrichResourceWithinBudget(ai, model, raw, budget));
+		}
+		return out;
+	} finally {
+		budget.close();
 	}
-	return out;
 }
 
 /** Deterministic enrichment used when the model is unavailable. */
-export function fallbackEnrichment(raw: RawResource, model: string): Resource {
+export function fallbackEnrichment(
+	raw: RawResource,
+	model: string,
+	reason: "deadline-exceeded" | "model-error" | "invalid-response" = "model-error",
+): Resource {
 	const trimmed = trimContent(raw.body);
 	return {
 		slug: raw.slug,
@@ -157,6 +225,7 @@ export function fallbackEnrichment(raw: RawResource, model: string): Resource {
 		content: trimmed,
 		updatedAt: new Date().toISOString(),
 		model: `${model} (fallback)`,
+		fallbackReason: reason,
 	};
 }
 
@@ -173,3 +242,4 @@ function firstSentences(text: string, n: number): string {
 	const sentences = text.split(/(?<=[.!?])\s+/).slice(0, n);
 	return sentences.join(" ").trim();
 }
+

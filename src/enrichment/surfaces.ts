@@ -51,6 +51,10 @@ export function renderLlmsTxt(ctx: RenderCtx): string {
 	lines.push("");
 	lines.push(`> ${site.description}`);
 	lines.push("");
+	if (resources.some((r) => r.model.endsWith("(fallback)"))) {
+		lines.push("> AI enrichment is currently degraded; marked pages use their original source text.");
+		lines.push("");
+	}
 	lines.push("Other machine-readable surfaces for this site:");
 	lines.push(`- ${mdLink("Full content", `${site.origin}/llms-full.txt`)}`);
 	lines.push(`- ${mdLink("Typed JSON index", `${site.origin}/index.json`)}`);
@@ -59,7 +63,8 @@ export function renderLlmsTxt(ctx: RenderCtx): string {
 	lines.push("");
 	for (const r of resources) {
 		const summary = r.summary ? ` — ${firstSentence(r.summary)}` : "";
-		lines.push(`- ${mdLink(r.title, `${site.origin}/${r.slug}.md`)}${summary}`);
+		const provenance = r.model.endsWith("(fallback)") ? " [source text fallback]" : "";
+		lines.push(`- ${mdLink(r.title, `${site.origin}/${r.slug}.md`)}${summary}${provenance}`);
 	}
 	lines.push("");
 	return lines.join("\n");
@@ -95,6 +100,10 @@ export function renderIndexJson(ctx: RenderCtx) {
 		// Derived from the latest content update (not wall-clock) so identical
 		// content yields identical output — ETag/cache friendly.
 		generatedAt: latestUpdatedAt(resources),
+		enrichment: {
+			fallbackPages: resources.filter((r) => r.model.endsWith("(fallback)")).length,
+			totalPages: resources.length,
+		},
 		surfaces: {
 			llmsTxt: `${site.origin}/llms.txt`,
 			llmsFullTxt: `${site.origin}/llms-full.txt`,
@@ -111,6 +120,11 @@ export function renderIndexJson(ctx: RenderCtx) {
 			topics: r.topics,
 			category: r.category,
 			updatedAt: r.updatedAt,
+			enrichment: {
+				mode: r.model.endsWith("(fallback)") ? "source_fallback" : "model_output",
+				model: r.model,
+				...(r.fallbackReason ? { reason: r.fallbackReason } : {}),
+			},
 			sources: {
 				markdown: `${site.origin}/${r.slug}.md`,
 				canonical: r.url,
@@ -130,6 +144,10 @@ export function renderResourceMd(args: {
 	const lines: string[] = [];
 	lines.push(`# ${r.title}`);
 	lines.push("");
+	if (r.model.endsWith("(fallback)")) {
+		lines.push("> AI enrichment is currently degraded; this page uses its original source text.");
+		lines.push("");
+	}
 	if (r.category) lines.push(`*Category: ${r.category}*`);
 	if (r.topics.length) lines.push(`*Topics: ${r.topics.join(", ")}*`);
 	if (r.category || r.topics.length) lines.push("");
@@ -245,3 +263,4 @@ function latestUpdatedAt(resources: Resource[]): string {
 	}
 	return new Date(latest).toISOString();
 }
+

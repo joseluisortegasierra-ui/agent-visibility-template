@@ -13,5 +13,6 @@ export default defineConfig({
       },
     }),
   ],
-  test: { include: ["test/index.test.ts"], testTimeout: 60000 },
+  test: { include: ["test/index.test.ts", "test/enrichment-budget.test.ts"], testTimeout: 60000 },
 });
+
