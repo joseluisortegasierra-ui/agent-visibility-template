@@ -25,6 +25,14 @@ jobs:
       - run: npm run build
       - run: npm run legacy:build
       - run: npm exec -- vitest run
+      - name: Bundle legacy Worker for reviewed deployment
+        run: npx wrangler deploy --config wrangler.legacy.json --dry-run --outdir audit-bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: legacy-worker-${{ github.sha }}
+          path: audit-bundle/
+          if-no-files-found: error
+          retention-days: 7
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -45,4 +53,5 @@ jobs:
           path: artifacts/ci-state.json
           if-no-files-found: warn
           retention-days: 30
+
 

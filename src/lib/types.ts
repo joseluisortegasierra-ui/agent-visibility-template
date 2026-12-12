@@ -43,6 +43,8 @@ export interface Resource {
 	updatedAt: string;
 	/** Workers AI model used for enrichment. */
 	model: string;
+	/** Source text was retained because the model could not finish this read. */
+	fallbackReason?: "deadline-exceeded" | "model-error" | "invalid-response";
 }
 
 /** Site-level configuration, read from Worker `vars`. */
@@ -71,3 +73,4 @@ export interface Env {
 	 */
 	ADMIN_TOKEN?: string;
 }
+
