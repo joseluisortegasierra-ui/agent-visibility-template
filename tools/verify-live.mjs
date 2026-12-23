@@ -25,6 +25,9 @@ export async function verifyLive({
   if (health.status !== "ok" || health.owners?.published !== 14 || health.owners?.complete !== true || health.storage !== "reachable") {
     throw new Error(`Own federation unhealthy: ${JSON.stringify({ status: health.status, owners: health.owners, storage: health.storage })}`);
   }
+  if (health.receiptSigning?.status !== "active") {
+    throw new Error(`Receipts are not being signed: ${JSON.stringify(health.receiptSigning ?? null)}`);
+  }
   const card = await read("/.well-known/agent-card.json");
   if (card.version !== "1.0.0" || !card.name) {
     throw new Error(`Own Agent Card invalid: ${JSON.stringify({ name: card.name, version: card.version })}`);

@@ -59,7 +59,22 @@ Superficies principales:
 - `/federation/config-state` (cotejo de solo lectura entre configuración
   esperada y manifiestos publicados)
 - `/health`
+- `/.well-known/jwks.json` (claves públicas con las que se firman los recibos)
 - `/llms.txt`
+
+## Recibos firmados
+
+Cada recibo nuevo incluye en `signature` un JWS EdDSA sobre su identificador,
+fecha, Owner y estado. Un tercero lo comprueba sin consultar al servidor:
+
+```bash
+node tools/verify-receipt.mjs recibo.json
+```
+
+La clave privada solo existe como secreto `RECEIPT_SIGNING_KEY` del Worker. Al
+rotarla, añade la nueva clave pública a `config/receipt-keys.json` y conserva
+las anteriores. Los recibos emitidos antes de esta función no llevan firma. La
+firma no acredita que la aportación sea cierta, y la fecha la declara JLOSIC.
 
 ## Contrato de CI V2
 

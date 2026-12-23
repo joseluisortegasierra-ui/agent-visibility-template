@@ -10,6 +10,8 @@
  * Gmail and case documents are never placed in an Agent Card or public task.
  */
 
+import { receiptKeys, receiptSigningStatus, signReceipt } from "./receipt-signature.mjs";
+
 export const VERSION = "1.0.0";
 export const A2A_VERSION = "1.0";
 export const HUMAN_POSITIVE_EXTENSION =
@@ -599,7 +601,9 @@ function agentLike(item, source) {
     capabilities: capabilities.slice(0, 50).map((x) => cleanText(typeof x === "string" ? x : x?.id || x?.name, 100)).filter(Boolean),
     ...(isSafePublicUrl(cardUrl) ? { cardUrl } : {}),
     source,
-    verified: item.verified === true || item.signatures?.length > 0,
+    // Neither a listing's own flag nor the mere presence of signatures is proof:
+    // nothing here checks them, so an external agent is never reported as verified.
+    verified: false,
   };
 }
 
@@ -839,6 +843,7 @@ async function storeContribution(env, input) {
       state: "received-not-imported",
     },
   };
+  record.signature = await signReceipt(env, { ...record, state: record.driveDelivery.state });
   await kv.put(`a2a:receipt:${payload.ownerKey}:${receivedAt}:${id}`, JSON.stringify(record), {
     expirationTtl: RECEIPT_TTL_SECONDS,
   });
@@ -859,6 +864,7 @@ async function taskForReceipt(env, id, tenant = "") {
     metadata: {
       ownerKey: receipt.ownerKey,
       deliveryState: "received-not-imported",
+      signature: receipt.signature || null,
       note: "El acuse acredita recepción pública; no acredita incorporación por el Owner.",
     },
   };
@@ -1223,6 +1229,7 @@ async function health(env, origin) {
     owners: { expected: 14, published: OWNERS.length, complete: OWNERS.length === 14 },
     childAgents: children.keys?.length || 0,
     storage,
+    receiptSigning: await receiptSigningStatus(env),
     compute: "cloudflare-workers",
     localComputeRequired: false,
     federationSources: federationSources(env).map(({ id, kind, url }) => ({ id, kind, url })),
@@ -1244,6 +1251,14 @@ function llmsTxt(origin, owners = OWNERS) {
     `- [Directorio federado](${origin}/.well-known/agents.json)`,
     `- [Salud](${origin}/health)`,
     `- [Índice JSON](${origin}/index.json)`,
+    `- [Claves públicas de los recibos](${origin}/.well-known/jwks.json)`,
+    "",
+    "## Verificar un recibo sin preguntar a este servidor",
+    "",
+    "Cada recibo nuevo lleva en `signature` un JWS compacto EdDSA (Ed25519). Comprueba la firma con la clave pública de su `kid` y que `id`, `receivedAt`, `ownerKey` y `state` coincidan con el recibo.",
+    "`id` es el SHA-256 en hexadecimal del JSON sin espacios de ownerKey, ownerName, summary, citations, recognition y evidenceState, en ese orden.",
+    "Copia independiente de las claves y verificador: https://github.com/joseluisortegasierra-ui/agent-visibility-template (config/receipt-keys.json y tools/verify-receipt.mjs).",
+    "La firma acredita quién emitió el recibo y la fecha que declara; no acredita que la aportación sea cierta ni que un Owner la haya incorporado. La fecha la pone JLOSIC, no un tercero.",
     "",
     "## Owners",
     "",
@@ -1438,6 +1453,9 @@ export async function handleRequest(request, env = {}, ctx = {}) {
 
   if (request.method === "GET" && path === "/.well-known/agent-card.json") {
     return json(gatewayCard(origin), 200, { "cache-control": "public, max-age=300" });
+  }
+  if (request.method === "GET" && path === "/.well-known/jwks.json") {
+    return json(receiptKeys(env), 200, { "cache-control": "public, max-age=300" });
   }
   const ownerCardMatch = path.match(/^\/owners\/([a-z0-9-]+)\/(?:\.well-known\/)?agent-card\.json$/);
   if (request.method === "GET" && ownerCardMatch) {

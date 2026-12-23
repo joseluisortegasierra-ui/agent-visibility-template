@@ -7,7 +7,7 @@ const sources = ["a2a-cards", "agentbazaar", "a2a-traffic", "jlosic-colabora"]
   .map((source) => ({ source, ok: true, count: 1 }));
 const results = config.owners.map(({ key }) => ({ id: `jlosic:${key}` }));
 const healthy = {
-  health: { status: "ok", owners: { published: 14, complete: true }, storage: "reachable" },
+  health: { status: "ok", owners: { published: 14, complete: true }, storage: "reachable", receiptSigning: { status: "active" } },
   card: { name: "JLOSIC", version: "1.0.0" },
   directory: { protocol: "jlosic-federation/1.0", count: results.length, results, sources },
 };
@@ -84,3 +84,10 @@ test("a declared count, duplicate Owner, or empty upstream cannot certify the di
   }
 });
 
+
+test("a federation that stops signing receipts is not healthy", async () => {
+  for (const receiptSigning of [undefined, { status: "missing" }, { status: "key-not-published" }]) {
+    const f = fixture([healthy.directory], { health: { ...healthy.health, receiptSigning } });
+    await assert.rejects(verifyLive({ origin: "https://example.test", ...f }), /not being signed/);
+  }
+});
