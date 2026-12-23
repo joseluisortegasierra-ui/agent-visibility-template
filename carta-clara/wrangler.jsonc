@@ -1,0 +1,7 @@
+{
+  "name": "carta-clara",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public", "run_worker_first": ["/api/*"] },
+  "ratelimits": [{ "name": "LIMITER", "namespace_id": "3901", "simple": { "limit": 5, "period": 60 } }]
+}

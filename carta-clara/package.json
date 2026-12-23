@@ -1,0 +1,7 @@
+{
+  "name": "carta-clara",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": { "test": "node --test test/*.test.mjs", "dev": "npx wrangler dev", "deploy": "npx wrangler deploy" }
+}
