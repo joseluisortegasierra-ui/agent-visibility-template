@@ -189,6 +189,23 @@ test("serves discovery, health and Owner directory", async () => {
   assert.equal(directoryBody.results.length, 14);
 });
 
+test("declares the HTTP+JSON interface at the base URL and answers unknown tasks with an A2A error", async () => {
+  const runtime = env();
+  const card = await (await handleRequest(request("/.well-known/agent-card.json"), runtime)).json();
+  const restInterface = card.supportedInterfaces.find((entry) => entry.protocolBinding === "HTTP+JSON");
+  assert.equal(restInterface.url, "https://federation.example");
+
+  const unknownTask = await handleRequest(request(`/tasks/${"0".repeat(64)}`), runtime);
+  assert.equal(unknownTask.status, 404);
+  const unknownBody = await unknownTask.json();
+  assert.equal(unknownBody.error.code, -32001);
+
+  const malformedTask = await handleRequest(request("/tasks/no-existe"), runtime);
+  assert.equal(malformedTask.status, 400);
+  const malformedBody = await malformedTask.json();
+  assert.equal(malformedBody.error.code, -32602);
+});
+
 test("supports A2A SendMessage for the canonical directory", async () => {
   const response = await handleRequest(request("/a2a/v1", {
     method: "POST",

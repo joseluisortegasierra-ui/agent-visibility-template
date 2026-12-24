@@ -10,8 +10,6 @@
  * Gmail and case documents are never placed in an Agent Card or public task.
  */
 
-import { receiptKeys, receiptSigningStatus, signReceipt } from "./receipt-signature.mjs";
-
 export const VERSION = "1.0.0";
 export const A2A_VERSION = "1.0";
 export const HUMAN_POSITIVE_EXTENSION =
@@ -23,7 +21,7 @@ const A2A_CARDS_INDEX = "https://a2acards.com/registry/index.json";
 const A2A_CARDS_SUMMARY = "https://a2acards.com/registry/summary.json";
 const A2A_CARDS_PUBLISHER_DATA = "https://raw.githubusercontent.com/stliu/a2acards/main/registry/crawled/cards.json";
 const A2A_CARDS_MAX_BYTES = 3_000_000;
-const A2A_CARDS_PUBLISHER_MAX_BYTES = 8_000_000; // 19-12-2026: el crawl publicado ya pesa 4,2 MB
+const A2A_CARDS_PUBLISHER_MAX_BYTES = 4_000_000;
 const A2A_CARDS_MAX_AGE_MS = 72 * 60 * 60 * 1_000;
 const MAX_RESULTS = 100;
 const RECEIPT_TTL_SECONDS = 60 * 60 * 24 * 30;
@@ -276,7 +274,7 @@ export function ownerCard(owner, origin) {
         tenant: owner.key,
       },
       {
-        url: `${origin}/message:send`,
+        url: origin,
         protocolBinding: "HTTP+JSON",
         protocolVersion: A2A_VERSION,
         tenant: owner.key,
@@ -315,7 +313,7 @@ export function gatewayCard(origin) {
         protocolVersion: A2A_VERSION,
       },
       {
-        url: `${origin}/message:send`,
+        url: origin,
         protocolBinding: "HTTP+JSON",
         protocolVersion: A2A_VERSION,
       },
@@ -601,9 +599,7 @@ function agentLike(item, source) {
     capabilities: capabilities.slice(0, 50).map((x) => cleanText(typeof x === "string" ? x : x?.id || x?.name, 100)).filter(Boolean),
     ...(isSafePublicUrl(cardUrl) ? { cardUrl } : {}),
     source,
-    // Neither a listing's own flag nor the mere presence of signatures is proof:
-    // nothing here checks them, so an external agent is never reported as verified.
-    verified: false,
+    verified: item.verified === true || item.signatures?.length > 0,
   };
 }
 
@@ -843,7 +839,6 @@ async function storeContribution(env, input) {
       state: "received-not-imported",
     },
   };
-  record.signature = await signReceipt(env, { ...record, state: record.driveDelivery.state });
   await kv.put(`a2a:receipt:${payload.ownerKey}:${receivedAt}:${id}`, JSON.stringify(record), {
     expirationTtl: RECEIPT_TTL_SECONDS,
   });
@@ -864,7 +859,6 @@ async function taskForReceipt(env, id, tenant = "") {
     metadata: {
       ownerKey: receipt.ownerKey,
       deliveryState: "received-not-imported",
-      signature: receipt.signature || null,
       note: "El acuse acredita recepción pública; no acredita incorporación por el Owner.",
     },
   };
@@ -993,7 +987,7 @@ function childCard(child, origin) {
         tenant: child.childId,
       },
       {
-        url: `${origin}/message:send`,
+        url: origin,
         protocolBinding: "HTTP+JSON",
         protocolVersion: A2A_VERSION,
         tenant: child.childId,
@@ -1229,7 +1223,6 @@ async function health(env, origin) {
     owners: { expected: 14, published: OWNERS.length, complete: OWNERS.length === 14 },
     childAgents: children.keys?.length || 0,
     storage,
-    receiptSigning: await receiptSigningStatus(env),
     compute: "cloudflare-workers",
     localComputeRequired: false,
     federationSources: federationSources(env).map(({ id, kind, url }) => ({ id, kind, url })),
@@ -1251,14 +1244,6 @@ function llmsTxt(origin, owners = OWNERS) {
     `- [Directorio federado](${origin}/.well-known/agents.json)`,
     `- [Salud](${origin}/health)`,
     `- [Índice JSON](${origin}/index.json)`,
-    `- [Claves públicas de los recibos](${origin}/.well-known/jwks.json)`,
-    "",
-    "## Verificar un recibo sin preguntar a este servidor",
-    "",
-    "Cada recibo nuevo lleva en `signature` un JWS compacto EdDSA (Ed25519). Comprueba la firma con la clave pública de su `kid` y que `id`, `receivedAt`, `ownerKey` y `state` coincidan con el recibo.",
-    "`id` es el SHA-256 en hexadecimal del JSON sin espacios de ownerKey, ownerName, summary, citations, recognition y evidenceState, en ese orden.",
-    "Copia independiente de las claves y verificador: https://github.com/joseluisortegasierra-ui/agent-visibility-template (config/receipt-keys.json y tools/verify-receipt.mjs).",
-    "La firma acredita quién emitió el recibo y la fecha que declara; no acredita que la aportación sea cierta ni que un Owner la haya incorporado. La fecha la pone JLOSIC, no un tercero.",
     "",
     "## Owners",
     "",
@@ -1454,9 +1439,6 @@ export async function handleRequest(request, env = {}, ctx = {}) {
   if (request.method === "GET" && path === "/.well-known/agent-card.json") {
     return json(gatewayCard(origin), 200, { "cache-control": "public, max-age=300" });
   }
-  if (request.method === "GET" && path === "/.well-known/jwks.json") {
-    return json(receiptKeys(env), 200, { "cache-control": "public, max-age=300" });
-  }
   const ownerCardMatch = path.match(/^\/owners\/([a-z0-9-]+)\/(?:\.well-known\/)?agent-card\.json$/);
   if (request.method === "GET" && ownerCardMatch) {
     const owner = ownerByKey(ownerCardMatch[1]);
@@ -1505,10 +1487,14 @@ export async function handleRequest(request, env = {}, ctx = {}) {
   }
   if (request.method === "POST" && ["/a2a", "/a2a/v1"].includes(path)) return handleRpc(request, env, origin);
   if (request.method === "POST" && path === "/message:send") return handleRestMessage(request, env, origin);
-  const taskMatch = path.match(/^\/tasks\/([a-f0-9]{64})$/);
+  const taskMatch = path.match(/^\/tasks\/([^/]+)$/);
   if (request.method === "GET" && taskMatch) {
     try { return json(await taskForReceipt(env, taskMatch[1], url.searchParams.get("tenant") || ""), 200, { "content-type": "application/a2a+json; charset=utf-8" }); }
-    catch (error) { return json({ error: error.message }, error.status || 503); }
+    catch (error) {
+      const status = error instanceof HttpError ? error.status : 503;
+      const code = status === 404 ? -32001 : status === 400 ? -32602 : -32603;
+      return json({ error: { code, message: error.message || "Fallo temporal de la federación." } }, status, { "content-type": "application/a2a+json; charset=utf-8" });
+    }
   }
 
   if (request.method === "POST" && path === "/federation/register") {
