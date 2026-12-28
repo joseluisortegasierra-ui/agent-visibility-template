@@ -243,6 +243,8 @@ export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
     if (request.method === "GET" && path === "/") return json(HELP);
+    // Prueba pública de que el dominio es nuestro, para el directorio 402index.
+    if (path === "/.well-known/402index-verify.txt") return new Response("32af83f0471051ab84e9b6b07c652423615af0e3473b4944a776930d3e54d323");
     if (request.method === "GET" && path === "/key") return json(publicJwk(JSON.parse(env.SIGNING_JWK)));
     if (request.method !== "POST" || !["/", "/paid", "/verify"].includes(path)) return json({ error: "Not found. GET / explains the service." }, 404);
     const limit = path === "/paid" ? env.LIMIT_PAID : env.LIMIT;
