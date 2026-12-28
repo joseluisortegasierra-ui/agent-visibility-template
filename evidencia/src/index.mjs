@@ -8,6 +8,8 @@ const HELP = {
   service: "JLOSIC evidence check",
   what: "Give a public URL and, optionally, a quote. Returns whether the quote is on that page, the SHA-256 of the bytes received, the time, and a signed receipt.",
   how: 'POST / {"task":"https://example.com \\"Example Domain\\""} or {"url":"...","quote":"..."}',
+  free_trial: "POST / is free, with a small limit shared by everyone.",
+  paid: "POST /paid costs 21 sats (L402): the first call returns 402 with a Lightning invoice; pay it and repeat the same call within 15 minutes with Authorization: L402 <token>:<preimage>. The page is read after you pay, and an unreachable page still counts.",
   verify: "POST /verify with the receipt (free). Public key: GET /key",
   limits: "One page, first 2 MB, no JavaScript, no login, no paywall bypass. PDF and other binaries: hash only.",
   not_proven: "A receipt proves what this service received at that time. It does not prove that the page is true or who wrote it.",
@@ -170,24 +172,89 @@ export async function check(input, env, fetcher = fetch, now = new Date()) {
   return sign(receipt, JSON.parse(env.SIGNING_JWK));
 }
 
-const json = (data, status = 200) => new Response(JSON.stringify(data, null, 2), { status,
-  headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "cache-control": "no-store" } });
+// Cobro L402 sin estado: el token firmado liga la factura con la petición exacta.
+export const PRICE_SATS = 21;
+const TOKEN_MS = 15 * 60_000;
+const b64url = (s) => btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const digest = async (text) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+
+const ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+export function readInvoice(invoice) {
+  const text = invoice.toLowerCase(), split = text.lastIndexOf("1");
+  const amount = text.slice(0, split).match(/^lnbc(\d+)([munp])$/);
+  const data = [...text.slice(split + 1)].map((c) => ALPHABET.indexOf(c));
+  if (!amount || data.includes(-1)) throw new Error("unreadable invoice");
+  const msats = Number(amount[1]) * { m: 1e8, u: 1e5, n: 100, p: 0.1 }[amount[2]];
+  const end = data.length - 6 - 104;
+  for (let i = 7; i + 3 <= end;) {
+    const size = data[i + 1] * 32 + data[i + 2];
+    if (data[i] === 1 && size === 52) {
+      const bits = data.slice(i + 3, i + 55).map((n) => n.toString(2).padStart(5, "0")).join("");
+      return { msats, hash: bits.slice(0, 256).match(/.{8}/g).map((b) => parseInt(b, 2).toString(16).padStart(2, "0")).join("") };
+    }
+    i += 3 + size;
+  }
+  throw new Error("invoice without payment hash");
+}
+
+async function createInvoice(env, fetcher) {
+  const get = async (url) => {
+    const response = await fetcher(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!response.ok) throw new Error("payment service error");
+    return response.json();
+  };
+  const { callback } = await get(env.LNURL);
+  const url = new URL(callback);
+  if (url.origin !== new URL(env.LNURL).origin) throw new Error("payment service changed domain");
+  url.searchParams.set("amount", String(PRICE_SATS * 1000));
+  const { pr } = await get(url.href);
+  const read = readInvoice(pr);
+  if (read.msats !== PRICE_SATS * 1000) throw new Error("wrong invoice amount");
+  return { invoice: pr, hash: read.hash };
+}
+
+export async function paid(body, authorization, env, { fetcher = fetch, now = new Date() } = {}) {
+  const jwk = JSON.parse(env.SIGNING_JWK);
+  const task = parseTask(body);
+  const taskHash = await digest(canonical(task));
+  if (authorization) {
+    const [, token, preimage] = authorization.match(/^L402 ([\w-]+):([\da-f]{64})$/i) ?? [];
+    let claim; try { claim = JSON.parse(atob(token.replace(/-/g, "+").replace(/_/g, "/"))); } catch { claim = null; }
+    if (!claim || claim.type !== "l402" || !(await verify(claim, jwk))) return json({ error: "Invalid L402 credential." }, 401);
+    if (claim.task !== taskHash) return json({ error: "This payment belongs to a different request." }, 401);
+    if (now.getTime() > claim.expires) return json({ error: "This credential has expired." }, 401);
+    const bytes = Uint8Array.from(preimage.match(/../g), (b) => parseInt(b, 16));
+    if (hex(await crypto.subtle.digest("SHA-256", bytes)) !== claim.hash) return json({ error: "The preimage does not match the invoice." }, 401);
+    return json(await check(task, env, fetcher, now));
+  }
+  let bill; try { bill = await createInvoice(env, fetcher); }
+  catch { return json({ error: "Payments are not available now. Nothing was charged." }, 503); }
+  const claim = await sign({ type: "l402", hash: bill.hash, task: taskHash, expires: now.getTime() + TOKEN_MS }, jwk);
+  const token = b64url(JSON.stringify(claim));
+  return json({ price_sats: PRICE_SATS, invoice: bill.invoice, macaroon: token,
+    next: "Pay the invoice, then repeat this call with Authorization: L402 <macaroon>:<preimage>" }, 402,
+    { "www-authenticate": `L402 macaroon="${token}", invoice="${bill.invoice}"` });
+}
+
+const json = (data, status = 200, extra = {}) => new Response(JSON.stringify(data, null, 2), { status,
+  headers: { ...extra, "access-control-expose-headers": "WWW-Authenticate", "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "cache-control": "no-store" } });
 
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
     if (request.method === "GET" && path === "/") return json(HELP);
     if (request.method === "GET" && path === "/key") return json(publicJwk(JSON.parse(env.SIGNING_JWK)));
-    if (request.method !== "POST" || !["/", "/verify"].includes(path)) return json({ error: "Not found. GET / explains the service." }, 404);
-    if (env.LIMIT) {
-      const { success } = await env.LIMIT.limit({ key: "all" });
+    if (request.method !== "POST" || !["/", "/paid", "/verify"].includes(path)) return json({ error: "Not found. GET / explains the service." }, 404);
+    const limit = path === "/paid" ? env.LIMIT_PAID : env.LIMIT;
+    if (limit) {
+      const { success } = await limit.limit({ key: path });
       if (!success) return json({ error: "Too many requests. Try again in a minute." }, 429);
     }
     const raw = await request.text();
     if (raw.length > 20_000) return json({ error: "Request too large." }, 413);
     let body; try { body = JSON.parse(raw); } catch { return json({ error: "Send JSON." }, 400); }
     if (path === "/verify") return json({ valid: await verify(body, JSON.parse(env.SIGNING_JWK)) });
-    try { return json(await check(body, env)); }
+    try { return path === "/paid" ? await paid(body, request.headers.get("authorization"), env) : json(await check(body, env)); }
     catch (error) {
       if (error instanceof InputError) return json({ error: error.message, help: HELP.how }, 400);
       return json({ error: "Internal error." }, 500);

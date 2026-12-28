@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker, { MAX_BYTES, check, parseTask, verify } from "../src/index.mjs";
+import worker, { MAX_BYTES, PRICE_SATS, check, paid, parseTask, readInvoice, verify } from "../src/index.mjs";
 
 const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
 const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
@@ -38,4 +38,34 @@ test("la clave privada no sale y los errores son claros", async () => {
   assert.deepEqual(Object.keys(key).sort(), ["crv", "kty", "x"]);
   const bad = await worker.fetch(new Request("https://s/", { method: "POST", body: '{"task":"hola"}' }), env);
   assert.equal(bad.status, 400);
+});
+
+// Factura simulada con la estructura real: importe, marca de tiempo, campo p (hash) y firma.
+const A = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+function fakeInvoice(hash, amount = "210n") {
+  const bits = [...hash.match(/../g)].map((h) => parseInt(h, 16).toString(2).padStart(8, "0")).join("").padEnd(260, "0");
+  return `lnbc${amount}1${"q".repeat(7)}pp5${bits.match(/.{5}/g).map((b) => A[parseInt(b, 2)]).join("")}${"q".repeat(110)}`;
+}
+test("lee el importe y el hash de la factura de ejemplo de BOLT 11", () => {
+  const r = readInvoice("lnbc2500u1pvjluezpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5xysxxatsyp3k7enxv4jsxqzpuaztrnwngzn3kdzw5hydlzf03qdgm2hdq27cqv3agm2awhz5se903vruatfhq77w3ls4evs3ch9zw97j25emudupq63nyw24cg27h2rspfj9srp");
+  assert.deepEqual(r, { msats: 250_000_000, hash: "0001020304050607080900010203040506070809000102030405060708090102" });
+});
+test("cobra antes de trabajar y liga el pago a la petición", async () => {
+  const preimage = "ab".repeat(32);
+  const hash = Buffer.from(await crypto.subtle.digest("SHA-256", Buffer.from(preimage, "hex"))).toString("hex");
+  const e = { ...env, LNURL: "https://pay.example/lnurl" }; let reads = 0;
+  const net = (amount) => async (url) => url.startsWith("https://pay.example/cb") ? Response.json({ pr: fakeInvoice(hash, amount) })
+    : url === e.LNURL ? Response.json({ callback: "https://pay.example/cb" }) : (reads++, page(HTML)());
+  const job = { url: "https://example.org/", quote: "gasto subió un" };
+  const bill = await paid(job, null, e, { fetcher: net() });
+  assert.equal(bill.status, 402); assert.equal(reads, 0);
+  const { macaroon, price_sats } = await bill.json(); assert.equal(price_sats, PRICE_SATS);
+  const go = (task, pre, now) => paid(task, `L402 ${macaroon}:${pre}`, e, { fetcher: net(), now });
+  assert.equal((await go(job, "00".repeat(32))).status, 401);
+  assert.equal((await go({ ...job, quote: "otra cita distinta" }, preimage)).status, 401);
+  assert.equal((await go(job, preimage, new Date(Date.now() + 16 * 60_000))).status, 401);
+  assert.equal(reads, 0);
+  const done = await go(job, preimage); assert.equal(done.status, 200); assert.equal((await done.json()).quote_result, "found");
+  assert.equal((await paid(job, null, e, { fetcher: net("2100n") })).status, 503);
+  assert.equal((await paid(job, "L402 x:y", e, { fetcher: net() })).status, 401);
 });
