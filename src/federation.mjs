@@ -21,10 +21,10 @@ const MAX_JSON_BYTES = 64_000;
 const MAX_REGISTRY_BYTES = 1_500_000;
 const A2A_CARDS_INDEX = "https://a2acards.com/registry/index.json";
 const A2A_CARDS_SUMMARY = "https://a2acards.com/registry/summary.json";
-const A2A_CARDS_PUBLISHER_DATA = "https://raw.githubusercontent.com/stliu/a2acards/main/registry/crawled/cards.json";
+const A2A_CARDS_SEARCH = "https://a2acards.com/a2a/v1/message:send";
 const A2A_CARDS_MAX_BYTES = 3_000_000;
-const A2A_CARDS_PUBLISHER_MAX_BYTES = 8_000_000; // published crawl can exceed 4 MB
-const A2A_CARDS_MAX_AGE_MS = 72 * 60 * 60 * 1_000;
+const A2A_CARDS_SEARCH_MAX_BYTES = 256_000;
+const A2A_CARDS_SEARCH_LIMIT = 50;
 const MAX_RESULTS = 100;
 const RECEIPT_TTL_SECONDS = 60 * 60 * 24 * 30;
 const AGENT_TTL_SECONDS = 60 * 60 * 24 * 90;
@@ -139,7 +139,7 @@ export const DEFAULT_FEDERATION_SOURCES = Object.freeze([
   {
     id: "a2a-cards",
     kind: "registry",
-    url: A2A_CARDS_SUMMARY,
+    url: A2A_CARDS_SEARCH,
     description: "Directorio independiente de fichas A2A con enlaces publicados por sus operadores.",
   },
   {
@@ -552,11 +552,13 @@ async function safeFetch(url, options = {}, maxRedirects = 3) {
   throw new Error("redirect-loop");
 }
 
-async function fetchJson(url, timeoutMs = 6_500, maxBytes = MAX_REGISTRY_BYTES) {
+async function fetchJson(url, timeoutMs = 6_500, maxBytes = MAX_REGISTRY_BYTES, requestOptions = {}) {
   const response = await safeFetch(url, {
+    ...requestOptions,
     headers: {
       accept: "application/json, application/a2a+json;q=0.9",
       "user-agent": `JLOSIC-A2A-Federation/${VERSION}`,
+      ...requestOptions.headers,
     },
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -645,6 +647,52 @@ function a2aCardsSummaryItems(payload) {
   });
 }
 
+async function a2aCardsSearch(query, primaryError) {
+  // Unlike the growing static summary, this publisher-operated A2A search is
+  // bounded by both result count and response bytes. Never send private URLs
+  // or obvious secrets supplied as a local federation query to an outsider.
+  if (containsPrivateMaterial(query) || /\b[^\s@]+@[^\s@]+\.[^\s@]+\b/u.test(query)) {
+    throw new Error("private-query-not-sent-to-public-registry");
+  }
+  const body = JSON.stringify({
+    message: {
+      messageId: crypto.randomUUID(),
+      role: "ROLE_USER",
+      parts: [{ data: { skill: "discover-agent-cards", query, limit: A2A_CARDS_SEARCH_LIMIT }, mediaType: "application/json" }],
+    },
+  });
+  const payload = await fetchJson(A2A_CARDS_SEARCH, 6_500, A2A_CARDS_SEARCH_MAX_BYTES, {
+    method: "POST",
+    headers: { "content-type": "application/a2a+json", "A2A-Version": "1.0" },
+    body,
+  });
+  const data = payload?.message?.parts?.find((part) => part?.data?.skill === "discover-agent-cards")?.data;
+  if (!Array.isArray(data?.results) || !Number.isInteger(data.total) || data.total < 0
+      || data.results.length > A2A_CARDS_SEARCH_LIMIT) {
+    throw new Error("invalid-a2a-cards-search-response");
+  }
+  const agents = data.results.flatMap((entry) => {
+    if (!isSafePublicUrl(entry?.cardUrl) || typeof entry?.name !== "string" || !entry.name.trim()) return [];
+    return [{
+      id: entry.slug,
+      name: entry.name,
+      description: entry.description,
+      capabilities: Array.isArray(entry.tags) ? entry.tags : [],
+      cardUrl: entry.cardUrl,
+    }];
+  });
+  return {
+    agents,
+    retrieval: {
+      url: A2A_CARDS_SEARCH,
+      mode: "official-a2a-search",
+      coverage: "first-50-matches",
+      totalMatchesReported: data.total,
+      ...(primaryError ? { primaryUrl: primaryError.url, primaryError: cleanText(primaryError.message, 160) } : {}),
+    },
+  };
+}
+
 function matchesQuery(agent, query) {
   if (!query) return true;
   const haystack = `${agent.name} ${agent.description} ${(agent.capabilities || []).join(" ")}`.toLocaleLowerCase("es");
@@ -688,34 +736,27 @@ async function querySource(source, query) {
   try {
     const cardsIndex = source.url === A2A_CARDS_INDEX;
     let payload;
-    let retrieval;
+    if (source.url === A2A_CARDS_SEARCH) {
+      const searched = await a2aCardsSearch(query);
+      const agents = searched.agents.map((item) => agentLike(item, source.id)).filter(Boolean).filter((agent) => matchesQuery(agent, query));
+      return { source: source.id, ok: true, agents, retrieval: searched.retrieval };
+    }
     try {
       payload = await fetchJson(source.url, 6_500, cardsIndex ? A2A_CARDS_MAX_BYTES : MAX_REGISTRY_BYTES);
     } catch (primaryError) {
-      // The publisher explicitly exposes this same daily crawl in its public
-      // repository. Keep the failed transport and the narrower coverage visible.
+      // Older configurations can still name the static registry. Recover via
+      // the publisher's bounded A2A search, retaining the failed URL and cause.
       const officialCardsSource = source.url === A2A_CARDS_SUMMARY || cardsIndex;
       const transportFailure = /^(?:http-(?:403|429|5\d\d)|fetch failed)$/u.test(primaryError.message)
+        || primaryError.message === "response-too-large"
         || primaryError.name === "TimeoutError" || primaryError.name === "AbortError";
       if (!officialCardsSource || !transportFailure) throw primaryError;
       try {
-        payload = await fetchJson(A2A_CARDS_PUBLISHER_DATA, 6_500, A2A_CARDS_PUBLISHER_MAX_BYTES);
-        const crawledAt = Date.parse(payload?.lastCrawledAt || "");
-        const age = Date.now() - crawledAt;
-        if (!Array.isArray(payload?.entries) || !Number.isFinite(crawledAt)
-            || age < -5 * 60 * 1_000 || age > A2A_CARDS_MAX_AGE_MS) {
-          throw new Error("publisher-crawl-stale-or-invalid");
-        }
-        retrieval = {
-          url: A2A_CARDS_PUBLISHER_DATA,
-          mode: "official-publisher-crawl",
-          coverage: "crawled-entries-only",
-          crawledAt: payload.lastCrawledAt,
-          primaryUrl: source.url,
-          primaryError: cleanText(primaryError.message, 160),
-        };
+        const searched = await a2aCardsSearch(query, { url: source.url, message: primaryError.message });
+        const agents = searched.agents.map((item) => agentLike(item, source.id)).filter(Boolean).filter((agent) => matchesQuery(agent, query));
+        return { source: source.id, ok: true, agents, retrieval: searched.retrieval };
       } catch (fallbackError) {
-        throw new Error(`primary:${primaryError.message}; publisher:${fallbackError.message}`);
+        throw new Error(`primary:${primaryError.message}; a2a-search:${fallbackError.message}`);
       }
     }
     if (source.kind === "card") {
@@ -724,16 +765,14 @@ async function querySource(source, query) {
       const agent = agentLike(validation.card, source.id);
       return { source: source.id, ok: true, agents: agent && matchesQuery(agent, query) ? [agent] : [] };
     }
-    const agents = (retrieval
-      ? a2aCardsItems(payload)
-      : source.url === A2A_CARDS_SUMMARY
+    const agents = (source.url === A2A_CARDS_SUMMARY
       ? a2aCardsSummaryItems(payload)
       : cardsIndex ? a2aCardsItems(payload) : registryItems(payload))
       .slice(0, 2_500)
       .map((item) => agentLike(item, source.id))
       .filter(Boolean)
       .filter((agent) => matchesQuery(agent, query));
-    return { source: source.id, ok: true, agents, ...(retrieval ? { retrieval } : {}) };
+    return { source: source.id, ok: true, agents };
   } catch (error) {
     return { source: source.id, ok: false, agents: [], error: cleanText(error?.message || String(error), 160) };
   }

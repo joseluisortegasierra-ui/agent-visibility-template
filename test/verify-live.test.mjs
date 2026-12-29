@@ -60,12 +60,12 @@ test("does not hide a failure of JLOSIC's own health", async () => {
   assert.deepEqual(f.calls, ["/health"]);
 });
 
-test("preserves official publisher fallback provenance in the production receipt", async () => {
+test("preserves bounded publisher search provenance in the production receipt", async () => {
   const retrieval = {
-    url: "https://raw.githubusercontent.com/stliu/a2acards/main/registry/crawled/cards.json",
-    mode: "official-publisher-crawl", coverage: "crawled-entries-only",
-    primaryUrl: "https://a2acards.com/registry/summary.json", primaryError: "http-403",
-    crawledAt: new Date().toISOString(),
+    url: "https://a2acards.com/a2a/v1/message:send",
+    mode: "official-a2a-search", coverage: "first-50-matches",
+    totalMatchesReported: 7028,
+    primaryUrl: "https://a2acards.com/registry/summary.json", primaryError: "response-too-large",
   };
   const f = fixture([{ ...healthy.directory, sources: sources.map((row) => row.source === "a2a-cards"
     ? { ...row, retrieval } : row) }]);

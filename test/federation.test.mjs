@@ -92,54 +92,83 @@ test("gateway card follows A2A v1 discovery fields", () => {
   assert.ok(card.skills.some((skill) => skill.id === "spawn-agent"));
 });
 
-const publisherCrawl = "https://raw.githubusercontent.com/stliu/a2acards/main/registry/crawled/cards.json";
-const crawlFixture = () => ({ lastCrawledAt: new Date().toISOString(), entries: [{
-  slug: "publisher-example", cardUrl: "https://checklist.example/.well-known/agent-card.json",
-  card: { name: "Checklist", description: "Public checklist", skills: [{ id: "status-messages" }] },
-}, { cardUrl: "http://127.0.0.1/card.json", card: { name: "Private" } }] });
+const cardsSearch = "https://a2acards.com/a2a/v1/message:send";
+const searchFixture = () => ({ message: { parts: [{ data: {
+  skill: "discover-agent-cards", total: 2, offset: 0, limit: 50, nextOffset: null,
+  results: [{ slug: "publisher-example", name: "Checklist", description: "Public checklist",
+    tags: ["status-messages"], cardUrl: "https://checklist.example/.well-known/agent-card.json" },
+  { slug: "private-example", name: "Private", cardUrl: "http://127.0.0.1/card.json" }],
+} }] } });
 
-test("recovers a blocked public summary through a fresh publisher crawl with provenance", async (t) => {
+test("uses the publisher's bounded A2A search rather than downloading a large registry", async (t) => {
+  const runtime = env();
+  runtime.FEDERATION_SOURCES = JSON.stringify([{ id: "a2a-cards", url: cardsSearch }]);
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, cardsSearch);
+    assert.equal(options.method, "POST");
+    assert.equal(options.headers["A2A-Version"], "1.0");
+    assert.deepEqual(JSON.parse(options.body).message.parts[0].data,
+      { skill: "discover-agent-cards", query: "status-messages", limit: 50 });
+    return Response.json(searchFixture());
+  });
+  const result = await (await handleRequest(request("/.well-known/agents.json?q=status-messages"), runtime)).json();
+  assert.equal(result.sources[0].ok, true);
+  assert.equal(result.sources[0].count, 1);
+  assert.equal(result.sources[0].retrieval.mode, "official-a2a-search");
+  assert.equal(result.sources[0].retrieval.coverage, "first-50-matches");
+  assert.equal(result.results[0].verified, false);
+});
+
+test("recovers an oversized old summary through bounded official search with provenance", async (t) => {
   const runtime = env();
   const primary = "https://a2acards.com/registry/summary.json";
   runtime.FEDERATION_SOURCES = JSON.stringify([{ id: "a2a-cards", url: primary }]);
   const requests = [];
-  t.mock.method(globalThis, "fetch", async (url) => {
+  t.mock.method(globalThis, "fetch", async (url, options) => {
     requests.push(url);
-    assert.ok(url === primary || url === publisherCrawl);
-    return url === primary ? new Response("Forbidden", { status: 403 }) : Response.json(crawlFixture());
+    assert.ok(url === primary || url === cardsSearch);
+    if (url === primary) return new Response("{}", { headers: { "content-length": "10179594" } });
+    assert.equal(options.method, "POST");
+    return Response.json(searchFixture());
   });
   const result = await (await handleRequest(request("/.well-known/agents.json?q=status-messages"), runtime)).json();
-  assert.deepEqual(requests, [primary, publisherCrawl]);
+  assert.deepEqual(requests, [primary, cardsSearch]);
   assert.equal(result.sources[0].ok, true);
   assert.equal(result.sources[0].count, 1);
-  assert.equal(result.sources[0].retrieval.url, publisherCrawl);
-  assert.equal(result.sources[0].retrieval.primaryError, "http-403");
-  assert.equal(result.sources[0].retrieval.coverage, "crawled-entries-only");
+  assert.equal(result.sources[0].retrieval.url, cardsSearch);
+  assert.equal(result.sources[0].retrieval.primaryError, "response-too-large");
+  assert.equal(result.sources[0].retrieval.primaryUrl, primary);
   assert.equal(result.results[0].verified, false);
   assert.equal(runtime.FEDERATION_KV.puts, 0);
 });
 
-for (const failure of ["stale", "invalid", "oversized", "unavailable"]) {
-  test(`keeps a failed source red when its publisher crawl is ${failure}`, async (t) => {
+for (const failure of ["invalid", "oversized", "unavailable"]) {
+  test(`keeps a failed source red when bounded official search is ${failure}`, async (t) => {
     const runtime = env();
     const primary = "https://a2acards.com/registry/summary.json";
     runtime.FEDERATION_SOURCES = JSON.stringify([{ id: "a2a-cards", url: primary }]);
     t.mock.method(globalThis, "fetch", async (url) => {
       if (url === primary) return new Response("Unavailable", { status: 503 });
-      assert.equal(url, publisherCrawl);
-      if (failure === "oversized") return new Response("{}", { headers: { "content-length": "4000001" } });
+      assert.equal(url, cardsSearch);
+      if (failure === "oversized") return new Response("{}", { headers: { "content-length": "256001" } });
       if (failure === "unavailable") return new Response("Unavailable", { status: 503 });
-      const data = crawlFixture();
-      if (failure === "stale") data.lastCrawledAt = new Date(Date.now() - 73 * 3600000).toISOString();
-      if (failure === "invalid") delete data.entries;
-      return Response.json(data);
+      return Response.json({ message: { parts: [{ data: { skill: "discover-agent-cards" } }] } });
     });
     const result = await (await handleRequest(request("/.well-known/agents.json"), runtime)).json();
     assert.equal(result.sources[0].ok, false);
     assert.equal(result.sources[0].count, 0);
-    assert.match(result.sources[0].error, /^primary:http-503; publisher:/);
+    assert.match(result.sources[0].error, /^primary:http-503; a2a-search:/);
   });
 }
+
+test("does not send a private query to the public A2A search", async (t) => {
+  const runtime = env();
+  runtime.FEDERATION_SOURCES = JSON.stringify([{ id: "a2a-cards", url: cardsSearch }]);
+  t.mock.method(globalThis, "fetch", () => { throw new Error("must not fetch"); });
+  const result = await (await handleRequest(request("/.well-known/agents.json?q=drive.google.com"), runtime)).json();
+  assert.equal(result.sources[0].ok, false);
+  assert.equal(result.sources[0].error, "private-query-not-sent-to-public-registry");
+});
 
 test("does not substitute publisher data for an unrelated configured source", async (t) => {
   const runtime = env();
