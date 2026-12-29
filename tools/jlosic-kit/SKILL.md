@@ -1,6 +1,6 @@
 ---
 name: jlosic-kit
-description: Leer PDF escaneados, comprobar firmas electrónicas de documentos oficiales, consultar el texto vigente de leyes españolas en el BOE, abrir páginas con un navegador real, buscar ayudas públicas abiertas, buscar en el índice de webs .onion y en GitLab, buscar dentro de muchos documentos a la vez y revisar datos personales antes de enviar. Usar siempre que haya un PDF oficial, una cita legal, un envío a terceros o una búsqueda fuera de la web habitual.
+description: Leer PDF escaneados, Word, Excel y correos, comparar versiones, pasar texto a audio y audio a texto, comprobar firmas electrónicas de documentos oficiales, consultar el texto vigente de leyes españolas en el BOE, abrir páginas con un navegador real, buscar ayudas públicas abiertas, buscar en el índice de webs .onion y en GitLab, buscar dentro de muchos documentos a la vez y revisar datos personales antes de enviar. Usar siempre que haya un PDF oficial, una cita legal, un envío a terceros o una búsqueda fuera de la web habitual.
 ---
 
 # JLOSIC kit
@@ -10,6 +10,9 @@ Orden: `kit`. Sin argumentos muestra la ayuda.
 - Antes de decir «no aparece en el documento»: `kit texto F.pdf`. Si avisa de páginas escaneadas, `kit ocr F.pdf` y buscar en la copia. El OCR no lee bien manuscritos ni firmas: mirar la imagen.
 - Antes de citar un documento oficial como auténtico: `kit firma F.pdf`. Una cadena no confirmada no significa falso; cotejar el CSV en la sede.
 - Antes de citar una ley: `kit boe "palabras del título"` y `kit articulo BOE-A-1996-750 "21 bis"`.
+- Word, Excel, PowerPoint, correos guardados o HTML: `kit leer ARCHIVO`; en correos lista los adjuntos.
+- Dos versiones de un escrito: `kit comparar ANTES AHORA` antes de firmar o presentar.
+- Audio: `kit voz TEXTO.txt SALIDA.mp3` cuando la persona prefiera escuchar; `kit transcribir AUDIO` para notas de voz, llamadas y vídeos que aporte. Confirmar en el audio nombres, números y siglas. Todo se procesa en local.
 - Plazos administrativos y de la Seguridad Social, y cronologías: leer `PLAZOS.md`, junto a este archivo, y confirmar el artículo con `kit articulo`. No fiarse de plazos de otros repositorios sin ese contraste.
 - Páginas que una lectura simple no ve (con JavaScript, buscadores, pestañas): `kit web URL --enlaces`, con `--foto` para verla y `--pasos` para pulsar o rellenar. Leer y navegar, libre; enviar un formulario es un acto externo.
 - Ayudas públicas: `kit ayudas "alquiler"` muestra las que puede pedir una persona en Alicante, la Comunitat Valenciana o toda España y no han cerrado. Leer la convocatoria y comprobar que no esté ya pedida antes de proponerla.

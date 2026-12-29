@@ -13,12 +13,16 @@
                                     open a page in real Chromium, run its JavaScript, read it
   kit onion "words" [n]             search the Ahmia index of .onion sites
   kit gitlab "words" [n]            search public GitLab projects
+  kit leer FILE                     text of docx/xlsx/pptx/eml/msg/html/pdf, attachments listed
+  kit comparar OLD NEW              what changed between two documents, word level
+  kit voz FILE|"text" OUT.mp3       read a text aloud in Spanish (Piper, local)
+  kit transcribir AUDIO [lang]      speech to text with times, audio or video (Whisper, local)
   kit revisar FILE [WORD ...]       personal data and forbidden words before sending
   kit indexar DB DIR                full-text index of pdf/txt/md/json/csv/html
   kit buscar DB "words" [n]         search that index
 
 Documents never leave the machine. Network use: boe, articulo, ayudas, web, onion, gitlab send the
-words searched; firma contacts the certificate issuer.
+words searched; firma contacts the certificate issuer; voz and transcribir download their model once.
 """
 import html, json, os, re, shutil, sqlite3, subprocess, sys, unicodedata
 import urllib.error, urllib.parse, urllib.request
@@ -229,8 +233,110 @@ def read_any(path):
     if path.lower().endswith(".pdf"):
         ps = pages(path)
         return "\n".join(ps), scanned(path)
+    return document(path), []
+
+
+def model(repo, rev, files):
+    """Download pinned model files once; big ones are checked against the published sha256."""
+    import hashlib
+    folder = os.path.join("/opt/jlosic-tools/models", repo.replace("/", "_"))
+    os.makedirs(folder, exist_ok=True)
+    for f, sha in files.items():
+        dst = os.path.join(folder, os.path.basename(f))
+        if os.path.exists(dst):
+            continue
+        h, part = hashlib.sha256(), f"{dst}.{os.getpid()}"
+        req = urllib.request.Request(f"https://huggingface.co/{repo}/resolve/{rev}/{f}", headers=UA)
+        with urllib.request.urlopen(req, timeout=60) as i, open(part, "wb") as o:
+            while b := i.read(1 << 20):
+                h.update(b)
+                o.write(b)
+        if sha and h.hexdigest() != sha:
+            os.remove(part)
+            sys.exit(f"Huella incorrecta en {f}; no se usa.")
+        os.replace(part, dst)
+    return folder
+
+
+def document(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".pdf":
+        return "\n".join(pages(path))
+    if ext == ".eml":
+        import email, email.policy
+        with open(path, "rb") as f:
+            m = email.message_from_binary_file(f, policy=email.policy.default)
+        head = "\n".join(f"{k}: {m[k]}" for k in ("From", "To", "Cc", "Date", "Subject") if m[k])
+        body = m.get_body(("plain", "html"))
+        t = body.get_content() if body else ""
+        if body and body.get_content_subtype() == "html":
+            t = html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style).*?</\1>", " ", t)))
+        att = [a.get_filename() or "(sin nombre)" for a in m.iter_attachments()]
+        return f"{head}\n\n{t.strip()}" + (f"\n\nADJUNTOS: {', '.join(att)}" if att else "")
+    if ext in (".docx", ".xlsx", ".pptx", ".msg", ".html", ".htm"):
+        from markitdown import MarkItDown
+        return MarkItDown(enable_plugins=False).convert_local(path).text_content
+    with open(path, "rb") as f:
+        if b"\0" in f.read(8192):
+            sys.exit(f"{path}: formato que el kit no sabe leer.")
     with open(path, encoding="utf-8", errors="replace") as f:
-        return f.read(), []
+        return f.read()
+
+
+def leer(path):
+    print(document(path).strip())
+    if path.lower().endswith(".pdf") and (bad := scanned(path)):
+        print(f"\nPÁGINAS ESCANEADAS O SIN TEXTO: {bad}. Usa 'kit ocr'.")
+
+
+def changes(a, b):
+    import difflib
+    x, y = a.split(), b.split()
+    for op, i, j, k, l in difflib.SequenceMatcher(None, x, y, autojunk=False).get_opcodes():
+        if op != "equal":
+            yield " ".join(x[max(0, i - 6):i]), " ".join(x[i:j]), " ".join(y[k:l])
+
+
+def comparar(old, new):
+    for p in (old, new):
+        if p.lower().endswith(".pdf") and (bad := scanned(p)):
+            sys.exit(f"{p}: páginas escaneadas {bad}. Pasa antes 'kit ocr'.")
+    n = 0
+    for ctx, a, b in changes(document(old), document(new)):
+        n += 1
+        print(f"\n{n}. …{ctx}\n   antes: {a or '(nada)'}\n   ahora: {b or '(nada)'}")
+    print(f"\n{n} cambios de texto" if n else "Mismo texto (no compara imágenes, firmas ni formato)")
+
+
+def voz(src, out):
+    import tempfile, wave
+    from piper_tts import PiperVoice
+    d = "es/es_ES/davefx/medium/es_ES-davefx-medium.onnx"
+    m = model("rhasspy/piper-voices", "b35e8d70c72a6e090b48d2886a80bce91d8a9593", {
+        d: "d2c9224e122321aac3c33343957fff4d0f465226cb74c66b0f520ca3f8c0dd07", d + ".json": None})
+    t = document(src) if os.path.isfile(src) else src
+    t = re.sub(r"https?://\S+", "enlace", re.sub(r"[*_#`|>]+", " ", t))
+    with tempfile.TemporaryDirectory() as tmp:
+        wav = os.path.join(tmp, "a.wav")
+        with wave.open(wav, "wb") as w:
+            PiperVoice.load(os.path.join(m, os.path.basename(d))).synthesize_wav(t, w)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", wav, "-b:a", "64k", out], check=True)
+    print(out)
+
+
+def transcribir(src, lang="es"):
+    import numpy as np
+    from faster_whisper import WhisperModel
+    pcm = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+                         check=True, stdout=subprocess.PIPE).stdout
+    audio = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768
+    m = model("Systran/faster-whisper-small", "536b0662742c02347bc0e980a01041f333bce120", {
+        "config.json": None, "tokenizer.json": None, "vocabulary.txt": None,
+        "model.bin": "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671"})
+    seg, _ = WhisperModel(m, device="cpu", compute_type="int8").transcribe(audio, language=lang, vad_filter=True)
+    for x in seg:
+        print(f"[{int(x.start) // 60:02d}:{int(x.start) % 60:02d}] {x.text.strip()}", flush=True)
+    print("\nTRANSCRIPCIÓN AUTOMÁTICA: confirmar nombres, números y fechas con el audio.")
 
 
 def revisar(path, *words):
@@ -289,7 +395,7 @@ def buscar(db, q, n=10):
         print(f"{p} · pág. {pg}\n  {' '.join(s.split())}")
 
 
-CMD = {f.__name__: f for f in (ocr, texto, firma, boe, articulo, ayudas, web, onion, gitlab, revisar, indexar, buscar)}
+CMD = {f.__name__: f for f in (ocr, texto, firma, boe, articulo, ayudas, web, onion, gitlab, leer, comparar, voz, transcribir, revisar, indexar, buscar)}
 if __name__ == "__main__":
     a = sys.argv[1:]
     if not a or a[0] not in CMD:

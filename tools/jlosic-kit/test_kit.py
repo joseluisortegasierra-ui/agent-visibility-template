@@ -36,5 +36,22 @@ class T(unittest.TestCase):
                 kit.indexar(db, d); kit.indexar(db, d); kit.buscar(db, "reclamacion")
             self.assertEqual(out.getvalue().count("pág."), 1)
 
+    def test_changes(self):
+        c = list(kit.changes("plazo de diez días hábiles", "plazo de veinte días hábiles"))
+        self.assertEqual([x[1:] for x in c], [("diez", "veinte")]); self.assertEqual(list(kit.changes("a b", "a  b")), [])
+
+    def test_reads_mail(self):
+        from email.message import EmailMessage
+        m = EmailMessage(); m["Subject"] = "Citación"; m.set_content("Día 7"); m.add_attachment(b"x", maintype="application", subtype="pdf", filename="cita.pdf")
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "a.eml"); open(p, "wb").write(bytes(m)); t = kit.document(p)
+        for w in ("Citación", "Día 7", "ADJUNTOS: cita.pdf"): self.assertIn(w, t)
+
+    def test_review_refuses_unknown_binary(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "a.doc"); open(p, "wb").write(b"\xd0\xcf\0\0")
+            with self.assertRaises(SystemExit) as e: kit.revisar(p)
+            self.assertNotEqual(e.exception.code, 0)
+
 if __name__ == "__main__":
     unittest.main()
