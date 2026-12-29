@@ -16,6 +16,7 @@ const HELP = {
 };
 
 class InputError extends Error {}
+class RedirectError extends Error {}
 
 export function checkUrl(value) {
   let url;
@@ -103,7 +104,9 @@ async function fetchPage(start, fetcher) {
       return { url: url.href, response, ...(await readLimited(response)) };
     await response.body?.cancel();
     if (hop >= MAX_REDIRECTS) throw new Error("too many redirects");
-    url = checkUrl(new URL(location, url).href);
+    // Un destino no permitido no es un error de quien pide: se informa en el recibo, porque puede haber pagado ya.
+    try { url = checkUrl(new URL(location, url).href); }
+    catch { throw new RedirectError("The page redirects to an address this service does not read (only https public hosts)."); }
   }
 }
 
@@ -167,7 +170,8 @@ export async function check(input, env, fetcher = fetch, now = new Date()) {
   } catch (error) {
     if (error instanceof InputError) throw error;
     Object.assign(receipt, { reached: false, quote_result: quote === null ? null : "not_checkable",
-      note: error?.name === "TimeoutError" ? "The page did not answer in 10 seconds." : "The page could not be read." });
+      note: error instanceof RedirectError ? error.message
+        : error?.name === "TimeoutError" ? "The page did not answer in 10 seconds." : "The page could not be read." });
   }
   return sign(receipt, JSON.parse(env.SIGNING_JWK));
 }
@@ -249,7 +253,9 @@ export default {
     if (request.method !== "POST" || !["/", "/paid", "/verify"].includes(path)) return json({ error: "Not found. GET / explains the service." }, 404);
     const limit = path === "/paid" ? env.LIMIT_PAID : env.LIMIT;
     if (limit) {
-      const { success } = await limit.limit({ key: path });
+      // Quien ya tiene credencial no comparte cupo con quien solo pide facturas.
+      const token = path === "/paid" ? request.headers.get("authorization")?.match(/^L402 ([\w-]+):/i)?.[1] : null;
+      const { success } = await limit.limit({ key: token ? await digest(token) : path });
       if (!success) return json({ error: "Too many requests. Try again in a minute." }, 429);
     }
     const raw = await request.text();

@@ -30,8 +30,20 @@ test("distingue lo no comprobable", async () => {
 test("rechaza direcciones internas, también tras una redirección", async () => {
   for (const url of ["http://example.org/", "https://127.0.0.1/", "https://[::1]/", "https://localhost/", "https://a:b@example.org/", "https://example.org:8443/", "https://db.internal/"])
     assert.throws(() => parseTask({ url }), undefined, url);
-  const hop = async () => new Response(null, { status: 302, headers: { location: "https://169.254.169.254/x" } });
-  await assert.rejects(check({ url: "https://example.org/" }, env, hop));
+  for (const location of ["https://169.254.169.254/x", "http://example.org/"]) {
+    let calls = 0;
+    const hop = async () => (calls++, new Response(null, { status: 302, headers: { location } }));
+    const r = await check({ url: "https://example.org/", quote: "gasto subió un" }, env, hop);
+    assert.equal(calls, 1, location); assert.equal(r.reached, false); assert.equal(r.quote_result, "not_checkable");
+    assert.match(r.note, /redirects/); assert.equal(await verify(r, jwk), true);
+  }
+});
+test("las facturas sin pagar no agotan el cupo de quien ya tiene credencial", async () => {
+  const used = new Map();
+  const LIMIT_PAID = { limit: async ({ key }) => (used.set(key, (used.get(key) ?? 0) + 1), { success: used.get(key) <= 1 }) };
+  const post = (headers) => worker.fetch(new Request("https://s/paid", { method: "POST", headers, body: '{"task":"hola"}' }), { ...env, LIMIT_PAID });
+  await post({}); assert.equal((await post({})).status, 429);
+  assert.notEqual((await post({ authorization: `L402 abc:${"ab".repeat(32)}` })).status, 429);
 });
 test("la clave privada no sale y los errores son claros", async () => {
   const key = await (await worker.fetch(new Request("https://s/key"), env)).json();
