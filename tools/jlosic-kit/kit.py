@@ -7,13 +7,15 @@
                                     servers for certificates and revocation, not the document)
   kit boe "words" [n]               search consolidated law (BOE open data)
   kit articulo BOE-A-2015-10565 53  exact text of one article, version in force
+  kit ayudas "words" [region] [n]   grants a private person can apply for, not closed yet (BDNS);
+                                    region 55 Alicante (default, adds Valencia region and Spain)
   kit onion "words" [n]             search the Ahmia index of .onion sites
   kit gitlab "words" [n]            search public GitLab projects
   kit revisar FILE [WORD ...]       personal data and forbidden words before sending
   kit indexar DB DIR                full-text index of pdf/txt/md/json/csv/html
   kit buscar DB "words" [n]         search that index
 
-Documents never leave the machine. Network use: boe, articulo, onion, gitlab send the
+Documents never leave the machine. Network use: boe, articulo, ayudas, onion, gitlab send the
 words searched; firma contacts the certificate issuer.
 """
 import html, json, os, re, shutil, sqlite3, subprocess, sys, unicodedata
@@ -136,6 +138,47 @@ def articulo(ley, num):
                 print("".join(p.itertext()).strip())
 
 
+def grant_open(d, today):
+    """True/False when the dates decide it; None when only free text is published."""
+    if d.get("fechaFinSolicitud"):
+        return d["fechaFinSolicitud"] >= today
+    return True if d.get("abierto") else None
+
+
+def for_person(d):
+    return any("PERSONAS F" in b["descripcion"].upper() and "NO DESARROLLAN" in b["descripcion"].upper()
+               for b in d.get("tiposBeneficiarios") or [])
+
+
+def ayudas(q, region="55", n=60):
+    import datetime
+    from concurrent.futures import ThreadPoolExecutor
+    base = "https://www.infosubvenciones.es/bdnstrans/api/convocatorias"
+    today = datetime.date.today()
+    regions = {"55": "55,54,1"}.get(region, region)
+    d = json.loads(get(f"{base}/busqueda?" + urllib.parse.urlencode({
+        "vpd": "GE", "page": 0, "pageSize": min(int(n), 100), "descripcion": q, "descripcionTipoBusqueda": 1,
+        "regiones": regions, "fechaDesde": (today - datetime.timedelta(days=400)).strftime("%d/%m/%Y"),
+        "order": "fechaRecepcion", "direccion": "desc"})))
+    nums = [x["numeroConvocatoria"] for x in d.get("content") or []]
+    with ThreadPoolExecutor(4) as ex:
+        full = list(ex.map(lambda i: json.loads(get(f"{base}?vpd=GE&numConv={i}")), nums))
+    shown = 0
+    for x in full:
+        state = grant_open(x, today.isoformat())
+        if not for_person(x) or state is False:
+            continue
+        shown += 1
+        o = x["organo"]
+        print(f"- {x['descripcion'].strip()}\n  {o['nivel2']} · {o['nivel3']}\n  plazo: "
+              f"{x.get('fechaInicioSolicitud') or x.get('textInicio') or '?'} a "
+              f"{x.get('fechaFinSolicitud') or x.get('textFin') or '?'}"
+              f"{'' if state else ' (PLAZO EN TEXTO: comprobar)'}\n"
+              f"  https://www.infosubvenciones.es/bdnstrans/GE/es/convocatorias/{x['codigoBDNS']}")
+    print(f"{shown} de {len(nums)} revisadas (hay {d.get('totalElements', 0)} en 400 días). "
+          "Requisitos: leer siempre la convocatoria.")
+
+
 def onion(q, n=10):
     home = get("https://ahmia.fi/")
     hidden = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', home))
@@ -233,7 +276,7 @@ def buscar(db, q, n=10):
         print(f"{p} · pág. {pg}\n  {' '.join(s.split())}")
 
 
-CMD = {f.__name__: f for f in (ocr, texto, firma, boe, articulo, onion, gitlab, revisar, indexar, buscar)}
+CMD = {f.__name__: f for f in (ocr, texto, firma, boe, articulo, ayudas, onion, gitlab, revisar, indexar, buscar)}
 if __name__ == "__main__":
     a = sys.argv[1:]
     if not a or a[0] not in CMD:

@@ -8,6 +8,13 @@ class T(unittest.TestCase):
         self.assertTrue(kit.dni_ok("12345678Z")); self.assertFalse(kit.dni_ok("12345678A"))
         self.assertTrue(kit.iban_ok("ES91 2100 0418 4502 0005 1332")); self.assertFalse(kit.iban_ok("ES92 2100 0418 4502 0005 1332"))
 
+    def test_grants(self):
+        self.assertTrue(kit.grant_open({"fechaFinSolicitud": "2027-01-01"}, "2026-12-29"))
+        self.assertFalse(kit.grant_open({"fechaFinSolicitud": "2026-12-28"}, "2026-12-29"))
+        self.assertIsNone(kit.grant_open({"abierto": False}, "2026-12-29"))
+        self.assertTrue(kit.for_person({"tiposBeneficiarios": [{"descripcion": "PERSONAS FÍSICAS QUE NO DESARROLLAN ACTIVIDAD ECONÓMICA"}]}))
+        self.assertFalse(kit.for_person({"tiposBeneficiarios": [{"descripcion": "PERSONAS JURÍDICAS QUE NO DESARROLLAN ACTIVIDAD ECONÓMICA"}]}))
+
     def run_review(self, text, *words):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "a.txt"); open(p, "w").write(text)
