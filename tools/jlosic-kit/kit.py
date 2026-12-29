@@ -9,13 +9,15 @@
   kit articulo BOE-A-2015-10565 53  exact text of one article, version in force
   kit ayudas "words" [region] [n]   grants a private person can apply for, not closed yet (BDNS);
                                     region 55 Alicante (default, adds Valencia region and Spain)
+  kit web URL [--enlaces] [--foto out.png] [--pasos steps.json]
+                                    open a page in real Chromium, run its JavaScript, read it
   kit onion "words" [n]             search the Ahmia index of .onion sites
   kit gitlab "words" [n]            search public GitLab projects
   kit revisar FILE [WORD ...]       personal data and forbidden words before sending
   kit indexar DB DIR                full-text index of pdf/txt/md/json/csv/html
   kit buscar DB "words" [n]         search that index
 
-Documents never leave the machine. Network use: boe, articulo, ayudas, onion, gitlab send the
+Documents never leave the machine. Network use: boe, articulo, ayudas, web, onion, gitlab send the
 words searched; firma contacts the certificate issuer.
 """
 import html, json, os, re, shutil, sqlite3, subprocess, sys, unicodedata
@@ -136,6 +138,11 @@ def articulo(ley, num):
         for p in v:
             if p.tag != "blockquote":
                 print("".join(p.itertext()).strip())
+
+
+def web(*args):
+    here = os.path.dirname(os.path.realpath(__file__))
+    sys.exit(subprocess.run(["node", os.path.join(here, "web.cjs"), *args]).returncode)
 
 
 def grant_open(d, today):
@@ -276,7 +283,7 @@ def buscar(db, q, n=10):
         print(f"{p} · pág. {pg}\n  {' '.join(s.split())}")
 
 
-CMD = {f.__name__: f for f in (ocr, texto, firma, boe, articulo, ayudas, onion, gitlab, revisar, indexar, buscar)}
+CMD = {f.__name__: f for f in (ocr, texto, firma, boe, articulo, ayudas, web, onion, gitlab, revisar, indexar, buscar)}
 if __name__ == "__main__":
     a = sys.argv[1:]
     if not a or a[0] not in CMD:

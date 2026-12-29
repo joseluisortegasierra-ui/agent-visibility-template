@@ -8,6 +8,7 @@ command -v uv >/dev/null || pip install -q uv
 [ -x /opt/jlosic-tools/bin/python ] || uv venv -q /opt/jlosic-tools
 uv pip install -q --python /opt/jlosic-tools/bin/python ocrmypdf==17.16.0 pyhanko==0.38.2 pymupdf==2.3
 install -m 644 "$here/kit.py" /opt/jlosic-tools/kit.py
+install -m 644 "$here/web.cjs" /opt/jlosic-tools/web.cjs
 printf '#!/bin/sh\nexec /opt/jlosic-tools/bin/python -I /opt/jlosic-tools/kit.py "$@"\n' > /usr/local/bin/kit
 chmod 755 /usr/local/bin/kit
 mkdir -p "$HOME/.claude/skills/jlosic-kit"

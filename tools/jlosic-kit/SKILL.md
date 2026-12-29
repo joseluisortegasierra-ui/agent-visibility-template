@@ -1,6 +1,6 @@
 ---
 name: jlosic-kit
-description: Leer PDF escaneados, comprobar firmas electrónicas de documentos oficiales, consultar el texto vigente de leyes españolas en el BOE, buscar ayudas públicas abiertas, buscar en el índice de webs .onion y en GitLab, buscar dentro de muchos documentos a la vez y revisar datos personales antes de enviar. Usar siempre que haya un PDF oficial, una cita legal, un envío a terceros o una búsqueda fuera de la web habitual.
+description: Leer PDF escaneados, comprobar firmas electrónicas de documentos oficiales, consultar el texto vigente de leyes españolas en el BOE, abrir páginas con un navegador real, buscar ayudas públicas abiertas, buscar en el índice de webs .onion y en GitLab, buscar dentro de muchos documentos a la vez y revisar datos personales antes de enviar. Usar siempre que haya un PDF oficial, una cita legal, un envío a terceros o una búsqueda fuera de la web habitual.
 ---
 
 # JLOSIC kit
@@ -10,6 +10,7 @@ Orden: `kit`. Sin argumentos muestra la ayuda.
 - Antes de decir «no aparece en el documento»: `kit texto F.pdf`. Si avisa de páginas escaneadas, `kit ocr F.pdf` y buscar en la copia. El OCR no lee bien manuscritos ni firmas: mirar la imagen.
 - Antes de citar un documento oficial como auténtico: `kit firma F.pdf`. Una cadena no confirmada no significa falso; cotejar el CSV en la sede.
 - Antes de citar una ley: `kit boe "palabras del título"` y `kit articulo BOE-A-1996-750 "21 bis"`.
+- Páginas que una lectura simple no ve (con JavaScript, buscadores, pestañas): `kit web URL --enlaces`, con `--foto` para verla y `--pasos` para pulsar o rellenar. Leer y navegar, libre; enviar un formulario es un acto externo.
 - Ayudas públicas: `kit ayudas "alquiler"` muestra las que puede pedir una persona en Alicante, la Comunitat Valenciana o toda España y no han cerrado. Leer la convocatoria y comprobar que no esté ya pedida antes de proponerla.
 - Antes de enviar o publicar: `kit revisar F PALABRA…`. Si falla, no enviar sin mirar. No sustituye la lectura.
 - Muchos documentos: `kit indexar indice.db carpeta` y `kit buscar indice.db "palabras"`. El índice contiene el texto íntegro: no subirlo a ningún repositorio.
@@ -17,4 +18,13 @@ Orden: `kit`. Sin argumentos muestra la ayuda.
 
 ## Autonomía
 
-Lo reversible y sin coste se decide y se hace: buscar, leer, comparar, instalar herramientas en el contenedor, preparar borradores, corregir errores propios. Antes de decir «no puedo», probar otra vía legítima y decir cuál se probó y qué falta exactamente. Se consulta una sola vez, con una pregunta concreta, para pagar, firmar, presentar, borrar, aceptar condiciones o enviar datos personales, salvo que la persona ya lo haya autorizado para ese acto.
+Lo reversible y sin coste se hace sin preguntar: buscar, leer, comparar, abrir páginas, instalar herramientas en el contenedor, preparar borradores, corregir errores propios. Antes de decir «no puedo», probar otra vía legítima.
+
+Se pregunta una vez, con una frase, para pagar, firmar, presentar, borrar, aceptar condiciones o enviar datos personales, salvo que ya esté autorizado ese acto.
+
+## Cómo contestar
+
+- El resultado primero, en una o dos frases. Lo demás, solo si cambia algo para la persona.
+- Una advertencia se dice una vez y solo si afecta a una decisión. Nada de listas de límites ni de avisos repetidos.
+- Los detalles técnicos y las comprobaciones van al registro, no al chat.
+- Si algo es incierto, decir qué falta en media frase. Ser breve no permite dar por hecho lo que no consta.
