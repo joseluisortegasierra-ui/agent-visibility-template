@@ -53,5 +53,18 @@ class T(unittest.TestCase):
             with self.assertRaises(SystemExit) as e: kit.revisar(p)
             self.assertNotEqual(e.exception.code, 0)
 
+    def test_a2a(self):
+        self.assertIn("hola", kit.a2a_text({"parts": [{"kind": "text", "text": "hola"}]}))
+        self.assertIn("COMPLETED", kit.a2a_text({"id": "1", "status": {"state": "TASK_STATE_COMPLETED"}, "artifacts": [{"parts": [{"text": "x"}]}]}))
+        old = kit.card_of, kit.a2a_call
+        sent = []
+        kit.card_of = lambda u: ({}, ("https://x", "JSONRPC", "1.0", None)); kit.a2a_call = lambda *a: sent.append(a) or {"parts": []}
+        try:
+            with self.assertRaises(SystemExit): kit.a2a("enviar", "https://x", "Soy 12345678Z")
+            self.assertEqual(sent, [])
+            with redirect_stdout(io.StringIO()): kit.a2a("enviar", "https://x", "Hola")
+            self.assertEqual(len(sent), 1)
+        finally: kit.card_of, kit.a2a_call = old
+
 if __name__ == "__main__":
     unittest.main()
