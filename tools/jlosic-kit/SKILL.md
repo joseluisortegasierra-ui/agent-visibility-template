@@ -10,6 +10,7 @@ Orden: `kit`. Sin argumentos muestra la ayuda.
 - Antes de decir «no aparece en el documento»: `kit texto F.pdf`. Si avisa de páginas escaneadas, `kit ocr F.pdf` y buscar en la copia. El OCR no lee bien manuscritos ni firmas: mirar la imagen.
 - Antes de citar un documento oficial como auténtico: `kit firma F.pdf`. Una cadena no confirmada no significa falso; cotejar el CSV en la sede.
 - Antes de citar una ley: `kit boe "palabras del título"` y `kit articulo BOE-A-1996-750 "21 bis"`.
+- Plazos administrativos y de la Seguridad Social, y cronologías: leer `PLAZOS.md`, junto a este archivo, y confirmar el artículo con `kit articulo`. No fiarse de plazos de otros repositorios sin ese contraste.
 - Páginas que una lectura simple no ve (con JavaScript, buscadores, pestañas): `kit web URL --enlaces`, con `--foto` para verla y `--pasos` para pulsar o rellenar. Leer y navegar, libre; enviar un formulario es un acto externo.
 - Ayudas públicas: `kit ayudas "alquiler"` muestra las que puede pedir una persona en Alicante, la Comunitat Valenciana o toda España y no han cerrado. Leer la convocatoria y comprobar que no esté ya pedida antes de proponerla.
 - Antes de enviar o publicar: `kit revisar F PALABRA…`. Si falla, no enviar sin mirar. No sustituye la lectura.

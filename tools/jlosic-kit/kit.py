@@ -21,7 +21,7 @@ Documents never leave the machine. Network use: boe, articulo, ayudas, web, onio
 words searched; firma contacts the certificate issuer.
 """
 import html, json, os, re, shutil, sqlite3, subprocess, sys, unicodedata
-import urllib.parse, urllib.request
+import urllib.error, urllib.parse, urllib.request
 
 UA = {"User-Agent": "jlosic-kit/1.0"}
 BOE = "https://www.boe.es/datosabiertos/api/legislacion-consolidada"
@@ -204,7 +204,13 @@ def onion(q, n=10):
 def gitlab(q, n=10):
     u = "https://gitlab.com/api/v4/projects?" + urllib.parse.urlencode(
         {"search": q, "order_by": "star_count", "sort": "desc", "per_page": n})
-    for p in json.loads(get(u)):
+    try:
+        found = json.loads(get(u))
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            sys.exit("GitLab limita las búsquedas desde aquí; probar más tarde o con el buscador web (site:gitlab.com).")
+        raise
+    for p in found:
         print(p["star_count"], p["web_url"], p["last_activity_at"][:10], (p["description"] or "")[:120].replace("\n", " "))
 
 
