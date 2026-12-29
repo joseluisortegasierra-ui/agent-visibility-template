@@ -15,4 +15,5 @@ chmod 755 /usr/local/bin/kit
 mkdir -p "$HOME/.claude/skills/jlosic-kit"
 install -m 644 "$here/SKILL.md" "$HOME/.claude/skills/jlosic-kit/SKILL.md"
 install -m 644 "$here/PLAZOS.md" "$HOME/.claude/skills/jlosic-kit/PLAZOS.md"
+kit continuidad instalar
 kit indexar /tmp/kit-check.db "$here" && rm -f /tmp/kit-check.db

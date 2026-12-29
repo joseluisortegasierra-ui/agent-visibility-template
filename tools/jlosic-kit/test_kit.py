@@ -66,5 +66,21 @@ class T(unittest.TestCase):
             self.assertEqual(len(sent), 1)
         finally: kit.card_of, kit.a2a_call = old
 
+    def test_continuity(self):
+        with tempfile.TemporaryDirectory() as d, redirect_stdout(io.StringIO()) as out:
+            src, st = os.path.join(d, "a.md"), os.path.join(d, "x", "s.md")
+            good = "".join(f"## {p}\n- dato\n\n" for p in kit.PARTS)
+            for bad in (good.replace("## Reglas\n- dato", "## Reglas\n"), good + "12345678Z", good + "x" * 9000):
+                open(src, "w").write(bad)
+                with self.assertRaises(SystemExit): kit.continuidad("guardar", src, st)
+                self.assertFalse(os.path.exists(st))
+            kit.continuidad("gancho", state=st); self.assertIn("no hay estado", out.getvalue())
+            open(src, "w").write(good); kit.continuidad("guardar", src, st)
+            self.assertEqual(os.stat(st).st_mode & 0o777, 0o600)
+            kit.continuidad("gancho", state=st); self.assertIn("## No repetir\n- dato", out.getvalue())
+            conf = os.path.join(d, "settings.json"); open(conf, "w").write('{"model":"x","hooks":{"Stop":[1]}}')
+            self.assertTrue(kit.install_hook(conf)); self.assertFalse(kit.install_hook(conf))
+            c = kit.json.load(open(conf)); self.assertEqual((c["model"], c["hooks"]["Stop"], len(c["hooks"]["SessionStart"])), ("x", [1], 1))
+
 if __name__ == "__main__":
     unittest.main()
