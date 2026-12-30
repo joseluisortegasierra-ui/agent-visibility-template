@@ -255,6 +255,31 @@ test("supports A2A SendMessage for the canonical directory", async () => {
   assert.equal(body.result.message.parts[1].data.owners.length, 14);
 });
 
+test("accepts canonical JSON-RPC aliases without changing legacy or unknown methods", async () => {
+  const runtime = env();
+  const rpcCall = async (method, params) => {
+    const response = await handleRequest(request("/a2a/v1", {
+      method: "POST",
+      headers: { "content-type": "application/json", "a2a-version": "1.0" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "alias-1", method, params }),
+    }), runtime);
+    return response.json();
+  };
+
+  for (const method of ["tasks/get", "GetTask"]) {
+    const result = await rpcCall(method, { id: "0".repeat(64), tenant: "plazos" });
+    assert.equal(result.error.code, -32001);
+  }
+
+  const sent = await rpcCall("message/send", {
+    message: { role: "ROLE_USER", messageId: "m-alias", parts: [{ data: { skill: "directory-owners" } }] },
+  });
+  assert.equal(sent.result.message.parts[1].data.owners.length, 14);
+
+  const unknown = await rpcCall("tasks/cancel", { id: "0".repeat(64) });
+  assert.equal(unknown.error.code, -32601);
+});
+
 test("stores a public contribution but rejects Drive links", async () => {
   const runtime = env();
   const accepted = await handleRequest(request("/federation/contribute", {
