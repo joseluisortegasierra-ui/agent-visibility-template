@@ -1211,9 +1211,7 @@ async function handleRpc(request, env, origin) {
   if (rpc?.jsonrpc !== "2.0" || !(typeof id === "string" || Number.isSafeInteger(id))) {
     return rpcError(null, -32600, "Solicitud JSON-RPC inválida.");
   }
-  // Alias canónicos A2A (JSON-RPC): las sondas externas usan `tasks/get` y
-  // `message/send`; sin este mapeo caían en el -32601 del despachador aunque
-  // el manejador existiera (objeción de a2acards, corregida el 30-12-2026).
+  // Alias JSON-RPC A2A de Federación; conserva los métodos heredados.
   const method = { "tasks/get": "GetTask", "message/send": "SendMessage" }[rpc.method] ?? rpc.method;
   if (method === "GetTask") {
     try {
