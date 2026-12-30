@@ -1211,7 +1211,11 @@ async function handleRpc(request, env, origin) {
   if (rpc?.jsonrpc !== "2.0" || !(typeof id === "string" || Number.isSafeInteger(id))) {
     return rpcError(null, -32600, "Solicitud JSON-RPC inválida.");
   }
-  if (rpc.method === "GetTask") {
+  // Alias canónicos A2A (JSON-RPC): las sondas externas usan `tasks/get` y
+  // `message/send`; sin este mapeo caían en el -32601 del despachador aunque
+  // el manejador existiera (objeción de a2acards, corregida el 30-12-2026).
+  const method = { "tasks/get": "GetTask", "message/send": "SendMessage" }[rpc.method] ?? rpc.method;
+  if (method === "GetTask") {
     try {
       const result = await taskForReceipt(env, rpc.params?.id, rpc.params?.tenant);
       return json({ jsonrpc: "2.0", id, result });
@@ -1220,7 +1224,7 @@ async function handleRpc(request, env, origin) {
       return rpcError(id, -32603, "Fallo temporal de la federación.", 503);
     }
   }
-  if (rpc.method !== "SendMessage") return rpcError(id, -32601, "Métodos disponibles: SendMessage y GetTask.");
+  if (method !== "SendMessage") return rpcError(id, -32601, "Métodos disponibles: SendMessage, GetTask, message/send y tasks/get.");
   if (rpc.params?.message?.role !== "ROLE_USER" || !Array.isArray(rpc.params?.message?.parts)) {
     return rpcError(id, -32602, "SendMessage requiere un Message ROLE_USER con partes.");
   }
